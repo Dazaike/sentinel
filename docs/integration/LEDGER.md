@@ -1,0 +1,129 @@
+# Sentinel upgrade — integration ledger (lead-owned)
+
+Only the lead edits this file. Agents read it; they propose changes in their handoff.
+
+## 1. Repository facts (inspected 2026-11-25, baseline commit `884bc95` on `main`)
+
+- **Was not a git repo.** Lead ran `git init`, added a root `.gitignore` (excludes `results/`, `tools/`, `ui.zip`, `ui/node_modules/`, `ui/dist/`, `__pycache__/`, `*.db*`) and committed the existing tree as the baseline so worktrees and reviewable diffs exist. Local only; nothing pushed. `core.autocrlf=false` locally (files stay LF).
+- Backend: `server.py` (≈840 lines), Python 3.10.0 stdlib only, `ThreadingHTTPServer` on `127.0.0.1:8765` (`SENTINEL_PORT`). SQLite 3.35.5 available. **No pytest**: tests use stdlib `unittest`.
+- Auth: random per-run `TOKEN`, injected into served `index.html` (`<meta name="sentinel-token" content="__TOKEN__">`), sent as `X-Token` header. GET checks Host ∈ {127.0.0.1, localhost}; POST checks Host + token. No Origin check, no body limit, no request IDs, no error shape (`{"error": "..."}` / `{"ok": false, "msg": ...}`).
+- Legacy endpoints (MUST keep working unchanged): `GET /`, `/assets/*`, `/api/live`, `/api/modules`, `/api/module/<id>`, `/api/exclusions`, `/api/hash?path=`; `POST /api/exclusions`, `/api/exclusions/delete`, `/api/run/<id>`, `/api/reveal`, `/api/kill`, `/api/elevate`, `/api/shutdown`.
+- Live monitoring: `live_loop` (PowerShell `modules/live.ps1` every ~3 s → `LIVE` dict under `LOCK`), `sig_loop` (Authenticode via `modules/sig.ps1` → `SIG[path]`), `status_loop` (Defender status). Process identity available as `pid` + `start` (ISO creation time from WMI).
+- Detection rules (deterministic, authoritative): `assess_proc`, `assess_conn` (flags are `(sev, why)` tuples), text-module `RULES` list (section regex, line regex, sev, why) via `flag_text`, `judge_vt` (autoruns VT ratio), `staging_grade` (sigcheck), `hollows_table` (memory). **No rule IDs exist**; the `why` string is the de-facto rule identity. Severity map `SEV = {high:3, med:2, low:1, info:0}`; `level=-1` means ungraded.
+- Scan modules: `MODULES` list (persistence, tasks, network, artifacts, autoruns, sigcheck, memory, msert_quick, msert_full); results persisted as `results/<id>.json`; status `idle|running|done|error`; running→error "Interrupted (server restarted)" on load.
+- Exclusions: `results/exclusions.json`, kinds `process|ip|host|port|finding`; match by exact path/name, ip, host (incl. `*.` wildcard), port, or (module, finding text/row key). Excluded items stay visible, ungraded, original flags in `excludedFlags`.
+- Pre-existing outbound traffic (not introduced by this upgrade; must not be expanded): reverse DNS of public remote IPs (`resolve`), msert.exe download from go.microsoft.com, autorunsc `-vt` VirusTotal hash lookups (only when the user runs the autoruns module).
+- Frontend: `ui/` React 19 + Vite 8 + Tailwind 4 + shadcn (style `radix-mira`, hugeicons), TypeScript 7 (`tsc -b`), lint `oxlint`, package manager bun (`bun.lock`). No frontend tests exist. Baseline: `tsc -b` passes; `oxlint` 5 warnings, 0 errors. `server.py` serves `ui/dist/index.html` (fallback root `index.html`, legacy single-file dashboard).
+- Baseline tests: **none existed.** Agent 1 adds legacy-compat tests.
+
+## 2. Package layout and ownership (frozen)
+
+| Path | Owner | Notes |
+|---|---|---|
+| `server.py` | **Lead** | Agents never edit. Agent 1 may include a minimal hook *patch* in its branch for lead review (Wave 0 only). Agent 5 delivers hook functions + notes. |
+| `sentinel/__init__.py`, `sentinel/app.py` (composition root: package list, migration ordering, route registration, legacy bridge wiring) | **Lead** (Agent 1 drafts in Wave 0) | Feature agents do NOT edit; their tests build the app with an explicit package list. |
+| `sentinel/foundation/**` | Agent 1 | db, migrations runner, schema validator, router/http, errors, jobs, approvals, policy, audit, artifacts, evidence/investigations repos, settings, credentials (DPAPI), redaction, outbound transport, feature flags, legacy bridge interface |
+| `sentinel/ai/**` | Agent 2 | providers, context builder, verdict validation, estimate, cache, chat, compare |
+| `sentinel/intel/**` | Agent 3 | intel providers, research service, source store, cache |
+| `sentinel/staticanalysis/**` | Agent 4 | PE parser worker, strings, capabilities, signature observation, optional tool adapters |
+| `sentinel/rules/**` | Agent 5 | rule catalog adapter, proposals, previews, exceptions, rollback |
+| `sentinel/deep/**` | Agent 6 | Ghidra adapter, functions, references, comparison |
+| `sentinel/sandbox/**` | Agent 7 | backends, preflight, sessions, telemetry, reports |
+| `sentinel/history/**` | Agent 9 | timeline, baselines, graph, watchlists, replay, export |
+| `tests/__init__.py`, `tests/support/**` | Agent 1 | shared fixtures: temp DB, fake legacy bridge, fake outbound transport, in-process test client |
+| `tests/<pkg>/**` | owner of `<pkg>` | `tests/legacy/**` = Agent 1 |
+| `ui/src/features/**`, `ui/src/lib/v1/**`, Explain hooks in `ui/src/components/Inspector.tsx` and views, root nav/composition (`App.tsx`, `Chrome.tsx`, `View` type in `lib/types.ts`) | Agent 8 | Root composition **delegated to Agent 8** by lead (single frontend owner). No backend edits. |
+| `ui/package.json`, `bun.lock` | **Lead** | Agent 8 proposes deps in handoff; no new deps without lead approval. |
+| `docs/handoffs/AGENT_NN_<NAME>.md` | each agent | required handoff |
+| `docs/api/<pkg>.md` | each agent | published interface doc for its package |
+| `docs/integration/**`, `SENTINEL_IMPLEMENTATION_REPORT.md` | Lead | |
+| `SENTINEL_QA_SECURITY_REPORT.md` | Agent 10 | |
+
+## 3. Migration version ranges (frozen)
+
+Each package exposes `MIGRATIONS = [(version:int, name:str, sql:str), ...]` in `sentinel/<pkg>/migrations.py`. Runner applies all registered migrations in ascending version order, each in its own transaction, recorded in `schema_migrations`. Foreign keys may reference foundation tables only.
+
+foundation 1–99 · ai 100–199 · intel 200–299 · staticanalysis 300–399 · rules 400–499 · deep 500–599 · sandbox 600–699 · history 700–799.
+
+## 4. Composition contract (frozen; Agent 1 implements the mechanism)
+
+Every feature package `sentinel/<pkg>/__init__.py` exposes:
+
+```python
+MIGRATIONS = [...]                      # re-exported from .migrations
+def init(ctx) -> None                   # build services, store on ctx.services["<pkg>"]; MUST NOT do I/O beyond local DB, MUST NOT start network
+def register(router, ctx) -> None       # add /api/v1 routes
+def features(ctx) -> dict[str, dict]    # {"<flag>": {"available": bool, "enabled": bool, "reason": str}}
+```
+
+`sentinel.app.build_app(config, packages=[...]) -> App`; `App.handle(handler) -> bool` is called by `server.py` for any path starting `/api/v1/`. If building the app fails, legacy server keeps running and `/api/v1/*` returns typed 503 `v1_unavailable`. Core monitoring never depends on v1.
+
+`ctx` (`AppContext`) attributes (names may be refined by Agent 1, then frozen in `docs/api/foundation.md`): `config`, `db`, `settings`, `jobs`, `approvals`, `policy`, `audit`, `artifacts`, `evidence`, `investigations`, `analyses`, `outbound`, `credentials`, `redactor`, `features`, `legacy` (LegacyBridge), `services` (dict for feature services), `clock`.
+
+`LegacyBridge` (read-only adapter onto server.py state; server.py supplies callables; tests use `FakeLegacyBridge`): `live_snapshot()`, `module_ids()`, `module_detail(mid)`, `exclusions()`, `rules_source()` (returns the RULES list + function refs needed for catalog/replay), `server_info()`.
+
+## 5. API conventions (frozen)
+
+- Prefix `/api/v1`. Methods GET and POST only (actions are POST sub-resources).
+- Auth: `X-Token` header (existing) or `Authorization: Bearer <token>`. Never in URL. Host must be `127.0.0.1:<port>`/`localhost:<port>`; if `Origin` present it must equal `http://127.0.0.1:<port>` or `http://localhost:<port>` (dev origin only via `SENTINEL_DEV_ORIGIN` env); `Sec-Fetch-Site: cross-site` rejected. POST requires `Content-Type: application/json`, `Content-Length` ≤ route cap (default 64 KiB), body must be a JSON object validated against the route schema.
+- Every response carries `X-Request-Id`. Errors: `{"error": {"code": "snake_case", "message": "safe text", "request_id": "...", "details": {...}}}` with codes incl. `unauthorized`, `forbidden_origin`, `bad_host`, `not_found`, `validation_failed`, `payload_too_large`, `unsupported_media_type`, `conflict`, `approval_required`, `approval_invalid`, `artifact_changed`, `feature_unavailable`, `rate_limited`, `budget_exceeded`, `v1_unavailable`, `internal`.
+- Every result object: `schema_version`, `id` (stable, prefixed e.g. `inv_…`, `ev_…`, `job_…`, `art_…`, `apv_…`, `an_…`), `status` where applicable, UTC ISO-8601 `…Z` timestamps, `limitations: [str]`, `provenance: {source, tool, tool_version, collected_at}` where applicable.
+- Lists: `{"items": [...], "page": {"limit": n, "offset": n, "total": n|null}}`; `?limit=` (max 200) `&offset=`.
+- Long work: `202 {"job": Job, "estimate": {...}|null}`.
+- Approvals: `POST /api/v1/approvals {action, target, params, confirm: true}` → server computes the binding (exact artifact/evidence digest, config/rule revision, scope, destination, budget, expiry ≤ 5 min default) via the action's registered binder and returns `{approval: {id, action, binding_digest, preview, expires_at}}`. Feature endpoints receive `approval_id`, recompute the binding, and consume atomically (single use; stale/changed/replayed/wrong-scope → `approval_invalid`). Approvals are bound to the server-run session (token digest), so they die on restart. Only the HTTP approvals route issues approvals; model output and job code never issue or consume them.
+
+## 6. Evidence vocabulary (frozen)
+
+`trust_class`: `machine_observation` | `external_claim` | `model_interpretation` | `user_assertion`.
+
+`kind`: `observation.process`, `observation.connection`, `observation.finding`, `observation.artifact` (Agent 1 snapshots) · `intel.reputation`, `intel.research` (Agent 3) · `static.summary`, `static.capabilities`, `static.signature` (Agent 4) · `ai.interpretation` (Agent 2) · `rules.decision` (Agent 5) · `deep.functions`, `deep.comparison` (Agent 6) · `sandbox.report` (Agent 7) · `history.baseline_diff`, `history.correlation` (Agent 9).
+
+Evidence is immutable (no UPDATE of data); corrections create a new row with `supersedes`. `digest = sha256(canonical JSON of data)`.
+
+## 7. Action policy names (frozen; owners register binders)
+
+`ai.analyze_local` (no approval), `ai.cloud_transfer` (approval: redacted payload digest + provider/model + budget), `ai.binary_transfer` (approval; disabled by default), `intel.lookup` (approval: indicator set digest + providers), `intel.binary_upload` (**disabled**, no binder), `static.tool_run` (no approval; fixed local tools), `rules.accept`, `rules.rollback` (approval: proposal revision + preview id + rule revision), `deep.decompile` (no approval, local), `deep.code_transfer` (approval, exact selected functions digest), `deep.reference_fetch` (approval; official sources only), `sandbox.start`, `sandbox.cleanup` (approval; start disabled unless containment verified), `history.baseline_approve`, `history.export_raw` (approval).
+
+## 8. Wave 1 endpoint shapes (frozen for parallel work; owners may add fields, never rename/remove)
+
+AI (Agent 2):
+- `GET /providers` → items `{id, name, kind:"openai_compatible", locality:"local"|"cloud", endpoint_host, enabled, has_credential, default_model, models:[str]|null, pricing:{input_per_mtok:number|null, output_per_mtok:number|null, currency:"USD"}, limits:{timeout_s, max_output_tokens}}`; `POST /providers` (create/update; body may carry `api_key`, never returned); `POST /providers/:id/delete`; `GET /providers/:id/models` → 202 job (user-initiated discovery); `POST /providers/:id/test` → 202 job.
+- `POST /analysis/estimate {investigation_id, provider_id, model, mode:"quick"|"deep"}` → `{estimate:{input_tokens, output_tokens, cost:number|null, price_known:bool, currency, seconds:number|null, locality, requires_approval:bool, approval_action:str|null, transfer_preview:{payload_digest, fields_sent:[str], fields_redacted:[str], preview_text}}}`.
+- `POST /analysis/explain {investigation_id, provider_id, model, approval_id?, budget:{max_cost?, max_tokens?}}` → 202 job; job `result_refs:[{kind:"analysis", id}]`.
+- `GET /analysis/:id` → Analysis `{id, investigation_id, kind:"ai.explain"|"ai.chat"|..., evidence_digest, provider_id, model, prompt_version, schema_version, config_digest, cached:bool, usage:{input_tokens, output_tokens, cost, price_known}, result:Verdict|null, status, limitations, created_at}`.
+- Verdict `{verdict: likely_legitimate|expected_but_risky|potentially_unwanted|suspicious|likely_malicious|inconclusive, confidence: low|medium|high, summary, claims:[{text, stance: supports|contradicts|context, evidence_refs:[ev_id]}], contrary_evidence:[{text, evidence_refs}], unknowns:[str], recommendations:[{text, kind: investigate|monitor|remove_manually|no_action|collect_more}], proposal: Proposal|null}`.
+- `POST /investigations/:id/chat {message, provider_id, model, approval_id?}` → 202 job; `GET /investigations/:id/chat` → messages. `POST /analysis/compare-models {investigation_id, targets:[{provider_id, model}], approval_id?}` → 202 job → `{analyses:[id], agreement:bool, disagreements:[...]}`. `GET /usage`.
+
+Proposal (shared by Agents 2/5/8): `{type: "rule_exception"|"severity_adjustment", rule_id, match:{sha256 (required), path?, signer?}, new_severity? (severity_adjustment only), expires_in_days (1–90), rationale, evidence_refs:[ev_id]}`. Agent 2 validates structure only; Agent 5 is authoritative.
+
+Intel (Agent 3):
+- `GET /intelligence/providers` → items `{id, name, indicator_types:[sha256|domain|ip|url], configured, has_credential, enabled, ttl_s, terms_note}`; `POST /intelligence/providers/:id/config {enabled, api_key?}`.
+- `POST /analysis/research {investigation_id?, indicators:[{type, value}], providers:[id], force_refresh:bool, approval_id}` → 202 job → research id. `GET /analysis/research/:id` → `{id, status, items:[{indicator, provider, status: ok|not_found|rate_limited|unconfigured|error|cached|stale, fetched_at, expires_at, stale, summary:{...}, source_ids:[src_id]}], contradictions:[...], limitations}`. `GET /intelligence/sources/:id` → `{id, provider, url, title, retrieved_at, published_at, excerpt, digest, trust_class, evidence_refs}`. `GET /intelligence/cache`.
+
+Static (Agent 4):
+- `POST /artifacts {path}` (Agent 1) → Artifact. `POST /analysis/static {artifact_id, level:"basic"|"advanced", investigation_id?}` → 202 job.
+- `GET /artifacts/:id/static` → `{artifact_id, sha256, level, status, format, pe:{machine, arch, timestamp, subsystem, is_dll, entry_point, image_base, sections:[{name, virtual_size, raw_size, entropy, characteristics:[str]}], import_count, export_count, overlay_size, resources:{count, types:[str]}}|null, signature:{status: valid|invalid|unsigned|unverified|error, signer, limitations}, packing:{suspected:bool, reasons:[str]}, tools:[{id, version, status}], limitations, created_at}`.
+- `GET /artifacts/:id/strings?offset&limit&q&kind` → paginated `{offset, encoding, kind: url|ip|domain|path|registry|plain, value}`; `GET /artifacts/:id/imports` paginated `{dll, name|ordinal}`; `GET /artifacts/:id/capabilities` → items `{id, category, name, basis: imported|referenced|inferred|observed, confidence: low|medium|high, evidence:[{type, value}], description}`.
+- `GET /tools` → items `{id, name, configured, available, version, status, reason}`; `POST /tools/:id/config {path}`; `POST /tools/:id/test` → 202 job.
+
+Rules (Agent 5):
+- `GET /rules` → `{revision, items:[{id, scope: live_process|live_connection|module_text|module_table, module?, severity, description, source}]}`.
+- `GET /rule-proposals`; `POST /rule-proposals {proposal, source:{kind: user|model, analysis_id?}}` → Proposal record `{id, revision, status: pending|previewed|accepted|rejected|expired|rolled_back|unsupported, proposal, validation:{ok, errors:[{code, message}]}, created_at, expires_at}` (invalid → 422 with errors).
+- `POST /rule-proposals/:id/preview` → `{preview:{id, proposal_revision, rule_revision, affected:{current:int, historical:int, examples:[...]}, semantics:{before, after}, limitations, expires_at}}`.
+- `POST /rule-proposals/:id/accept {approval_id, preview_id}`, `POST /rule-proposals/:id/reject {reason}`, `POST /rules/:id/rollback {approval_id}` (`:id` = exception id), `GET /rule-exceptions`.
+
+## 9. Worktrees
+
+| Agent | Branch | Worktree |
+|---|---|---|
+| 1 Foundation | `agent/01-foundation` | `C:/Users/user/sentinel-wt/a01` |
+
+(rows appended per wave)
+
+## 10. Decisions log
+
+- D1 Stdlib `unittest`; run `python -m unittest discover -s tests -t . -v` from the worktree root.
+- D2 DB at `<data_dir>/sentinel.db`, `data_dir` = env `SENTINEL_DATA_DIR` or `results/`. Tests ALWAYS use temp dirs; they must never touch the real `results/` (patch `server.EXCL_FILE`/`server.RESULTS` when importing server.py).
+- D3 Tests must never call legacy `/api/run/*`, `/api/kill`, `/api/elevate`, `/api/shutdown`, `/api/reveal`, never start `live_loop`/`sig_loop`/`status_loop`, never open sockets to anything but an in-process loopback test server, never make real outbound calls.
+- D4 Secrets via Windows DPAPI (CryptProtectData, current-user scope) stored as ciphertext in SQLite; if DPAPI unavailable the credential feature reports unavailable. Never plaintext, never logged, never returned by the API.
+- D5 Safe outbound transport is foundation-owned (both AI and intel need it in parallel): HTTPS-only for public destinations, DNS resolution with all-address validation and IP pinning (anti-rebinding), manual redirect handling with re-validation, response/time caps, audit every request. A separate `configured_local` policy permits loopback HTTP **only** for a user-configured local AI provider. Global setting `network.outbound_enabled` gates everything.
