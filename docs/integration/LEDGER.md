@@ -154,6 +154,7 @@ History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
 
 | 7 Sandbox | `agent/07-sandbox` | `C:/Users/user/sentinel-wt/a07` | `35ac244` (intel+AI+rules merged; static/frontend pending) |
 | 9 History | `agent/09-history` | `C:/Users/user/sentinel-wt/a09` | `35ac244` |
+| 6 Deep analysis | `agent/06-deep` | `C:/Users/user/sentinel-wt/a06` | `50d574f` (static merged) |
 
 Deviation (lead): Agents 7 and 9 started before static analysis and the frontend finished merging, because neither depends on them (they consume static evidence only as generic evidence rows). Agent 6 (deep) waits for the static merge.
 ## 9b. Foundation freeze notes (Wave 0 review)
