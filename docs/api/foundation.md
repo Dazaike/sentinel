@@ -63,7 +63,7 @@ directly — use the services below; register job types / binders / settings / l
 
 ## 3. `AppConfig` and `ctx` (`AppContext`)
 
-`AppConfig(data_dir, port, token, dev_origin=None, light_workers=2, heavy_workers=1, light_queue=32, heavy_queue=4,
+`AppConfig(data_dir, port, token, dev_origin=None, light_workers=4, heavy_workers=1, light_queue=32, heavy_queue=4,
 artifact_max_bytes=512 MiB, artifact_roots=None, sse_max_streams=4, sse_max_lifetime_s=600.0, sse_heartbeat_s=15.0, start_jobs=True)`.
 `default_config(*, port, token, results_dir=None, **overrides)`: `data_dir` = `$SENTINEL_DATA_DIR` or `results_dir` or `<repo>/results`;
 `dev_origin` = `$SENTINEL_DEV_ORIGIN`.
