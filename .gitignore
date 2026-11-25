@@ -1,0 +1,11 @@
+# Local state and user data: never commit
+results/
+tools/
+ui.zip
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+ui/node_modules/
+ui/dist/

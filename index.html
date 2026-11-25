@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sentinel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0d0f12; --panel: #13161a; --raise: #1a1e23; --line: #23282f; --line2: #2e343c;
+    --fg: #e6e8eb; --dim: #9aa3ad; --mute: #6b7480;
+    --accent: #5eb1ff;
+    --high: #ff5d5d; --med: #f2b13d; --low: #7f9bb8; --ok: #3ecf8e;
+    --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+    --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font: 13px/1.45 var(--sans); overflow: hidden; }
+  button { font: inherit; color: inherit; }
+  .app { display: grid; grid-template-rows: 44px 1fr; height: 100vh; }
+  header { display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .brand { font-weight: 600; letter-spacing: .02em; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(62,207,142,.6); animation: pulse 2s infinite; }
+  .pulse.off { background: var(--high); animation: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(62,207,142,.5); } 70% { box-shadow: 0 0 0 7px rgba(62,207,142,0); } 100% { box-shadow: 0 0 0 0 rgba(62,207,142,0); } }
+  .hstat { color: var(--dim); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .hstat b { color: var(--fg); font-weight: 500; }
+  .spacer { flex: 1; }
+  .btn { background: var(--raise); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: var(--mute); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+  .btn.danger { border-color: rgba(255,93,93,.5); color: var(--high); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .main { display: grid; grid-template-columns: 196px 1fr 380px; min-height: 0; }
+  nav { border-right: 1px solid var(--line); padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; background: var(--panel); }
+  nav a { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; border-radius: 6px; color: var(--dim); cursor: pointer; text-decoration: none; }
+  nav a:hover { background: var(--raise); color: var(--fg); }
+  nav a.on { background: var(--raise); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
+  nav .count { font: 11px var(--mono); color: var(--mute); }
+  nav .count.h { color: var(--high); } nav .count.m { color: var(--med); }
+  nav .sep { height: 1px; background: var(--line); margin: 8px 4px; }
+  nav .foot { margin-top: auto; color: var(--mute); font-size: 11px; padding: 8px 10px; }
+  #view { overflow: auto; min-width: 0; padding: 18px 22px 40px; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 18px; min-width: 0; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; margin: 26px 0 10px; }
+  .sub { color: var(--dim); margin: 0 0 16px; max-width: 760px; }
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .stat { padding: 14px 16px; border-right: 1px solid var(--line); cursor: pointer; }
+  .stat:last-child { border-right: 0; }
+  .stat:hover { background: var(--raise); }
+  .stat .n { font: 600 24px/1.1 var(--mono); }
+  .stat .l { color: var(--dim); font-size: 12px; margin-top: 4px; }
+  .n.h { color: var(--high); } .n.m { color: var(--med); } .n.ok { color: var(--ok); }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+  input[type=search] { background: var(--raise); border: 1px solid var(--line2); color: var(--fg); border-radius: 6px; padding: 6px 10px; width: 280px; font: inherit; }
+  input[type=search]:focus { outline: none; border-color: var(--accent); }
+  label.chk { color: var(--dim); display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th { text-align: left; font-weight: 500; color: var(--mute); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding: 6px 8px; border-bottom: 1px solid var(--line); position: sticky; top: -18px; background: var(--bg); cursor: pointer; user-select: none; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: var(--raise); }
+  tr.row.sel td { background: #1b2633; }
+  td.mono, .mono { font-family: var(--mono); font-size: 12px; }
+  td.dim { color: var(--dim); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: transparent; border: 1px solid var(--line2); vertical-align: middle; }
+  .dot.l3 { background: var(--high); border-color: var(--high); }
+  .dot.l2 { background: var(--med); border-color: var(--med); }
+  .dot.l1 { background: var(--low); border-color: var(--low); }
+  .dot.l0 { border-color: var(--mute); }
+  .sev { font: 600 10px var(--mono); text-transform: uppercase; padding: 1px 6px; border-radius: 4px; letter-spacing: .04em; }
+  .sev.high { background: rgba(255,93,93,.14); color: var(--high); }
+  .sev.med { background: rgba(242,177,61,.14); color: var(--med); }
+  .sev.low { background: rgba(127,155,184,.14); color: var(--low); }
+  .sev.info { background: var(--raise); color: var(--mute); }
+  .list { border-top: 1px solid var(--line); }
+  .item { display: grid; grid-template-columns: 54px 1fr auto; gap: 12px; padding: 9px 4px; border-bottom: 1px solid var(--line); cursor: pointer; align-items: baseline; }
+  .item:hover { background: var(--raise); }
+  .item .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .src { color: var(--mute); font-size: 12px; white-space: nowrap; }
+  .empty { color: var(--mute); padding: 14px 4px; }
+  .mods { border-top: 1px solid var(--line); }
+  .mod { display: grid; grid-template-columns: 1fr 150px 120px 92px; gap: 14px; align-items: center; padding: 11px 6px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .mod:hover { background: var(--raise); }
+  .mod.sel { background: #1b2633; }
+  .mod .nm { font-weight: 500; }
+  .mod .ds { color: var(--mute); font-size: 12px; margin-top: 2px; }
+  .status { font-size: 12px; color: var(--dim); }
+  .status.running { color: var(--accent); }
+  .status.error { color: var(--high); }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .counts { font: 12px var(--mono); display: flex; gap: 8px; }
+  .counts .h { color: var(--high); } .counts .m { color: var(--med); } .counts .l { color: var(--low); }
+  pre.out { font: 12px/1.5 var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 0; margin: 0; overflow: auto; max-height: calc(100vh - 210px); }
+  pre.out div { padding: 0 12px; white-space: pre; min-height: 1.5em; }
+  pre.out div.sec { color: var(--accent); font-weight: 600; margin-top: 6px; }
+  pre.out div.f3 { background: rgba(255,93,93,.12); box-shadow: inset 3px 0 0 var(--high); }
+  pre.out div.f2 { background: rgba(242,177,61,.10); box-shadow: inset 3px 0 0 var(--med); }
+  pre.out div.f1 { box-shadow: inset 3px 0 0 var(--low); }
+  pre.out div.hide { display: none; }
+  .kv { display: grid; grid-template-columns: 92px 1fr; gap: 6px 10px; margin: 12px 0; }
+  .kv .k { color: var(--mute); font-size: 12px; }
+  .kv .v { word-break: break-all; font-family: var(--mono); font-size: 12px; }
+  .flags { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+  .flag { display: flex; gap: 8px; align-items: baseline; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+  .ins-title { font-size: 16px; font-weight: 600; word-break: break-all; }
+  .ins-empty { color: var(--mute); }
+  .banner { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border: 1px solid rgba(242,177,61,.35); background: rgba(242,177,61,.07); border-radius: 8px; margin-bottom: 18px; }
+  .banner.bad { border-color: rgba(255,93,93,.4); background: rgba(255,93,93,.07); }
+  .banner .t { flex: 1; }
+  .capnow { display: flex; gap: 10px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+  .capnow.live { border-color: rgba(255,93,93,.5); background: rgba(255,93,93,.06); }
+  .tag { font: 11px var(--mono); color: var(--mute); }
+  a.ext { color: var(--accent); }
+  .tablewrap { overflow: auto; max-height: calc(100vh - 230px); }
+  @media (prefers-reduced-motion: reduce) { .pulse, .spin { animation: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><span class="pulse" id="pulse"></span>Sentinel</div>
+    <div class="hstat">Refreshed <b id="hRefresh">-</b></div>
+    <div class="hstat">Antivirus <b id="hAv">-</b></div>
+    <div class="hstat">Privileges <b id="hPriv">-</b></div>
+    <div class="hstat" id="hSig"></div>
+    <div class="spacer"></div>
+    <button class="btn" id="elevateBtn" hidden>Restart as admin</button>
+    <button class="btn primary" id="runAllBtn">Run all checks</button>
+    <button class="btn danger" id="shutdownBtn" title="Stop all scans and helper processes, then close the server">Shut down</button>
+  </header>
+  <div class="main">
+    <nav id="nav">
+      <a data-v="overview">Overview <span class="count" id="nOverview"></span></a>
+      <a data-v="processes">Processes <span class="count" id="nProcs"></span></a>
+      <a data-v="network">Network <span class="count" id="nNet"></span></a>
+      <a data-v="capture">Capture watch <span class="count" id="nCap"></span></a>
+      <div class="sep"></div>
+      <a data-v="scans">Scans <span class="count" id="nScans"></span></a>
+      <div class="foot">Local only: 127.0.0.1<br>Updates every 3 s</div>
+    </nav>
+    <section id="view"></section>
+    <aside id="inspector"><div class="ins-empty">Select a process, connection, or finding to inspect it.</div></aside>
+  </div>
+</div>
+<script>
+const TOKEN = "__TOKEN__";
+const SEVN = { high: 3, med: 2, low: 1, info: 0 };
+const SEVL = ["info", "low", "med", "high"];
+let live = null, modules = [], view = "overview", sel = null, q = "", flaggedOnly = false;
+let sort = { procs: ["level", -1], conns: ["level", -1] };
+let modDetail = null, modSel = null, modFlagsOnly = false, lastModRender = "";
+let connected = true;
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const mb = b => b ? (b / 1048576).toFixed(0) + " MB" : "-";
+const ago = t => { if (!t) return "-"; const s = Math.round((Date.now() / 1000) - t); return s < 2 ? "now" : s + " s ago"; };
+const fmtTime = iso => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
+const dot = l => `<span class="dot l${l < 0 ? "" : l}"></span>`;
+const sevTag = s => `<span class="sev ${s}">${s}</span>`;
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  return r.json();
+}
+
+async function tick() {
+  try {
+    [live, modules] = await Promise.all([api("/api/live"), api("/api/modules")]);
+    connected = true;
+    if (modSel) {
+      const m = modules.find(x => x.id === modSel);
+      if (m && (m.status === "running" || !modDetail || modDetail.finished !== m.finished || modDetail.status !== m.status)) modDetail = await api("/api/module/" + modSel);
+    }
+  } catch (e) { connected = false; }
+  renderChrome();
+  renderView(false);
+  if (sel) renderInspector();
+}
+
+/* ------------------------------------------------------------ chrome */
+function renderChrome() {
+  $("#pulse").classList.toggle("off", !connected || !!live?.error);
+  if (!live) return;
+  $("#hRefresh").textContent = connected ? ago(live.ts) : "disconnected";
+  const d = live.defender || {};
+  $("#hAv").innerHTML = d.present === false ? `<span style="color:var(--high)">Defender removed</span>`
+    : d.present ? (d.rtp ? `<span style="color:var(--ok)">Defender on</span>` : `<span style="color:var(--high)">Defender off</span>`) : "-";
+  $("#hPriv").innerHTML = live.elevated ? `<span style="color:var(--ok)">Administrator</span>` : `<span style="color:var(--med)">Standard user</span>`;
+  $("#elevateBtn").hidden = live.elevated;
+  $("#hSig").innerHTML = live.sigPending ? `Verifying signatures <b>${live.sigPending}</b>` : "";
+  const fp = live.procs.filter(p => p.level >= 2).length;
+  const fc = live.conns.filter(c => c.level >= 2).length;
+  const capNow = live.consent.filter(c => c.inUse).length;
+  const sh = modules.reduce((a, m) => a + m.counts.high, 0), sm = modules.reduce((a, m) => a + m.counts.med, 0);
+  setCount("#nProcs", fp ? fp : live.procs.length, fp ? "m" : "");
+  setCount("#nNet", fc ? fc : live.conns.filter(c => c.st === "Established").length, fc ? "m" : "");
+  setCount("#nCap", capNow ? capNow + " live" : "", capNow ? "h" : "");
+  setCount("#nScans", sh ? sh : (sm || ""), sh ? "h" : sm ? "m" : "");
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.v === view));
+  const running = modules.some(m => m.status === "running");
+  $("#runAllBtn").disabled = running;
+  $("#runAllBtn").textContent = running ? "Scanning..." : "Run all checks";
+}
+function setCount(id, v, cls) { const e = $(id); e.textContent = v; e.className = "count " + (cls || ""); }
+
+/* ------------------------------------------------------------ views */
+function renderView(full) {
+  if (!live) { $("#view").innerHTML = `<div class="empty">Collecting first snapshot...</div>`; return; }
+  ({ overview: vOverview, processes: vProcs, network: vNet, capture: vCapture, scans: vScans })[view](full);
+}
+
+function needsReview() {
+  const items = [];
+  for (const p of live.procs) for (const [s, why] of p.flags) if (SEVN[s] >= 2) items.push({ sev: s, what: `${p.name} (${p.pid}): ${why}`, src: "Process", go: () => select("proc", p.pid, "processes") });
+  for (const c of live.conns) for (const [s, why] of c.flags) if (SEVN[s] >= 2) items.push({ sev: s, what: `${c.name} → ${c.ra}:${c.rp}: ${why}`, src: "Network", go: () => select("conn", connKey(c), "network") });
+  for (const m of modules) for (const f of m.top) items.push({ sev: f.sev, what: `${f.why}: ${f.text}`, src: m.name, go: () => openModule(m.id, f.line) });
+  return items.sort((a, b) => SEVN[b.sev] - SEVN[a.sev]);
+}
+
+function vOverview() {
+  const items = needsReview();
+  const capNow = live.consent.filter(c => c.inUse);
+  const ext = live.conns.filter(c => c.st === "Established" && c.public).length;
+  const listen = live.conns.filter(c => c.st === "Listen" && !/^(127\.|::1)/.test(c.la)).length;
+  const sh = modules.reduce((a, m) => a + m.counts.high, 0), sm = modules.reduce((a, m) => a + m.counts.med, 0);
+  const ran = modules.filter(m => m.status === "done").length;
+  const d = live.defender || {};
+  let banners = "";
+  if (d.present === false) banners += `<div class="banner bad"><div class="t"><b>No antivirus is running.</b> Microsoft Defender's service was removed from this PC and no other antivirus is registered. Use the Microsoft Safety Scanner modules under Scans for a malware engine pass.</div><button class="btn" onclick="go('scans')">Open scans</button></div>`;
+  if (!live.elevated) banners += `<div class="banner"><div class="t">Running as a standard user. Autoruns, memory scanning, and the Safety Scanner need administrator rights to see system processes.</div><button class="btn" onclick="elevate()">Restart as admin</button></div>`;
+  $("#view").innerHTML = `
+    <h1>Overview</h1>
+    <p class="sub">Live state of this PC plus findings from completed scans. Click anything to inspect it.</p>
+    ${banners}
+    <div class="stats">
+      ${stat(live.procs.length, "Processes", "", "processes")}
+      ${stat(live.procs.filter(p => p.level >= 2).length, "Flagged processes", live.procs.some(p => p.level >= 3) ? "h" : live.procs.some(p => p.level >= 2) ? "m" : "ok", "processes")}
+      ${stat(ext, "Internet connections", "", "network")}
+      ${stat(listen, "Open listening ports", listen ? "m" : "ok", "network")}
+      ${stat(capNow.length, "Capturing now", capNow.length ? "h" : "ok", "capture")}
+      ${stat(sh + sm, `Scan findings (${ran}/${modules.length} run)`, sh ? "h" : sm ? "m" : "ok", "scans")}
+    </div>
+    <h2>Capture right now</h2>
+    ${capNow.length ? capNow.map(c => `<div class="capnow live">${sevTag("high")}<b>${esc(appName(c.app))}</b><span class="dim">is using ${capLabel(c.cap)} since ${fmtTime(c.start)}</span></div>`).join("")
+      : `<div class="capnow"><span class="dot l0"></span>Nothing is using the camera, microphone, or the Windows screen-capture API.</div>`}
+    <h2>Needs review (${items.length})</h2>
+    <div class="list" id="reviewList">${items.length ? items.slice(0, 120).map((it, i) => `<div class="item" data-i="${i}">${sevTag(it.sev)}<div class="what">${esc(it.what)}</div><div class="src">${esc(it.src)}</div></div>`).join("") : `<div class="empty">No medium or high findings yet. Run all checks to populate scan results.</div>`}</div>`;
+  $("#reviewList").onclick = e => { const el = e.target.closest(".item"); if (el) items[+el.dataset.i].go(); };
+}
+function stat(n, l, cls, v) { return `<div class="stat" onclick="go('${v}')"><div class="n ${cls}">${n}</div><div class="l">${l}</div></div>`; }
+
+function sortRows(rows, key) {
+  const [k, dir] = sort[key];
+  return rows.sort((a, b) => { const x = a[k] ?? "", y = b[k] ?? ""; return (x > y ? 1 : x < y ? -1 : 0) * dir || (b.level - a.level); });
+}
+function toolbar(id, placeholder) {
+  if ($("#" + id)) return;
+  $("#view").innerHTML = `<div class="toolbar" id="${id}"><input type="search" placeholder="${placeholder}" value="${esc(q)}">
+    <label class="chk"><input type="checkbox" ${flaggedOnly ? "checked" : ""}> Flagged only</label><span class="tag" id="rowCount"></span></div><div id="body"></div>`;
+  $(`#${id} input[type=search]`).oninput = e => { q = e.target.value.toLowerCase(); renderView(); };
+  $(`#${id} input[type=checkbox]`).onchange = e => { flaggedOnly = e.target.checked; renderView(); };
+}
+function th(key, col, label, w) { const [k, d] = sort[key]; return `<th style="width:${w}" data-k="${col}">${label}${k === col ? (d > 0 ? " ↑" : " ↓") : ""}</th>`; }
+function bindSort(key) {
+  $("#body thead").onclick = e => { const c = e.target.closest("th")?.dataset.k; if (!c) return; sort[key] = [c, sort[key][0] === c ? -sort[key][1] : (c === "name" ? 1 : -1)]; renderView(); };
+}
+
+function vProcs() {
+  toolbar("tbProcs", "Filter by name, PID, path, signer");
+  let rows = live.procs.filter(p => (!flaggedOnly || p.level >= 1) && (!q || `${p.name} ${p.pid} ${p.path} ${p.sig?.signer} ${p.cmd}`.toLowerCase().includes(q)));
+  rows = sortRows(rows.map(p => ({ ...p, signer: p.sig?.signer || "" })), "procs");
+  $("#rowCount").textContent = `${rows.length} of ${live.procs.length}`;
+  $("#body").innerHTML = `<table><thead><tr>${th("procs", "level", "", "28px")}${th("procs", "name", "Name", "18%")}${th("procs", "pid", "PID", "64px")}${th("procs", "cpuPct", "CPU", "60px")}${th("procs", "mem", "Memory", "80px")}${th("procs", "signer", "Signer", "20%")}${th("procs", "ext", "Net", "44px")}${th("procs", "path", "Path", "auto")}</tr></thead><tbody>
+    ${rows.map(p => `<tr class="row ${sel?.type === "proc" && sel.id === p.pid ? "sel" : ""}" data-pid="${p.pid}"><td>${dot(p.level)}</td><td>${esc(p.name)}</td><td class="mono dim">${p.pid}</td><td class="mono">${p.cpuPct ? p.cpuPct.toFixed(1) : ""}</td><td class="mono dim">${mb(p.mem)}</td>
+      <td class="${p.sig && p.sig.status !== "Valid" ? "" : "dim"}">${p.sig ? (p.sig.status === "Valid" ? esc(p.sig.signer) : `<span style="color:var(--med)">${esc(p.sig.status)}</span>`) : (p.path ? "…" : "")}</td>
+      <td class="mono">${p.ext || ""}</td><td class="dim mono" title="${esc(p.path)}">${esc(p.path || "")}</td></tr>`).join("")}</tbody></table>`;
+  bindSort("procs");
+  $("#body tbody").onclick = e => { const tr = e.target.closest("tr"); if (tr) select("proc", +tr.dataset.pid); };
+}
+
+const connKey = c => `${c.proto}|${c.pid}|${c.la}|${c.lp}|${c.ra}|${c.rp}`;
+function vNet() {
+  toolbar("tbNet", "Filter by process, IP, host, port");
+  const match = c => (!flaggedOnly || c.level >= 1) && (!q || `${c.name} ${c.pid} ${c.ra} ${c.host} ${c.rp} ${c.lp}`.toLowerCase().includes(q));
+  const est = sortRows(live.conns.filter(c => c.st !== "Listen" && !/^(127\.|::1)/.test(c.ra)).filter(match), "conns");
+  const lis = live.conns.filter(c => c.st === "Listen").filter(match).sort((a, b) => b.level - a.level || a.lp - b.lp);
+  $("#rowCount").textContent = `${est.length} connections, ${lis.length} listeners`;
+  const row = (c, cells) => `<tr class="row ${sel?.type === "conn" && sel.id === connKey(c) ? "sel" : ""}" data-k="${esc(connKey(c))}">${cells}</tr>`;
+  $("#body").innerHTML = `<table><thead><tr>${th("conns", "level", "", "28px")}${th("conns", "name", "Process", "16%")}${th("conns", "ra", "Remote", "17%")}${th("conns", "rp", "Port", "60px")}${th("conns", "host", "Host", "auto")}${th("conns", "st", "State", "96px")}</tr></thead><tbody>
+    ${est.map(c => row(c, `<td>${dot(c.level)}</td><td>${esc(c.name)} <span class="tag">${c.pid}</span></td><td class="mono">${esc(c.ra)}</td><td class="mono">${c.rp}</td><td class="dim">${c.public ? esc(c.host || "…") : "LAN"}</td><td class="dim">${c.st}</td>`)).join("")}</tbody></table>
+    <h2>Listening</h2>
+    <table><thead><tr><th style="width:28px"></th><th style="width:16%">Process</th><th style="width:17%">Address</th><th style="width:60px">Port</th><th>Exposure</th><th style="width:96px">Proto</th></tr></thead><tbody>
+    ${lis.map(c => row(c, `<td>${dot(c.level)}</td><td>${esc(c.name)} <span class="tag">${c.pid}</span></td><td class="mono">${esc(c.la)}</td><td class="mono">${c.lp}</td><td class="dim">${/^(127\.|::1)/.test(c.la) ? "This PC only" : c.la === "0.0.0.0" || c.la === "::" ? '<span style="color:var(--med)">All networks</span>' : "Specific interface"}</td><td class="dim">${c.proto}</td>`)).join("")}</tbody></table>`;
+  bindSort("conns");
+  $("#body").onclick = e => { const tr = e.target.closest("tr.row"); if (tr) select("conn", tr.dataset.k); };
+}
+
+const capLabel = c => ({ graphicsCaptureProgrammatic: "screen capture", graphicsCaptureWithoutBorder: "borderless screen capture", webcam: "the camera", microphone: "the microphone" }[c] || c);
+const appName = a => a.includes("\\") ? a.split("\\").pop() : a.replace(/_[a-z0-9]{13}$/, "");
+function vCapture() {
+  const rows = live.consent;
+  $("#view").innerHTML = `<h1>Capture watch</h1>
+    <p class="sub">Windows records every app that uses the camera, microphone, or the Windows screen-capture API. An entry with no stop time is capturing right now. Apps that grab the screen through older GDI or DXGI calls (most screenshot tools, OBS, many RATs) do not appear here; use the process and memory scans for those.</p>
+    <table><thead><tr><th style="width:28px"></th><th style="width:170px">Capability</th><th>App</th><th style="width:150px">Last started</th><th style="width:150px">Last stopped</th></tr></thead><tbody>
+    ${rows.map(c => `<tr><td>${c.inUse ? dot(3) : dot(-1)}</td><td>${capLabel(c.cap)}</td><td class="mono" title="${esc(c.app)}">${esc(c.app)}</td><td class="dim">${fmtTime(c.start)}</td><td class="${c.inUse ? "" : "dim"}">${c.inUse ? '<span style="color:var(--high)">In use now</span>' : fmtTime(c.stop)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No usage recorded.</td></tr>`}
+    </tbody></table>`;
+}
+
+function vScans(full) {
+  const sig = JSON.stringify(modules.map(m => [m.id, m.status, m.finished, m.counts])) + "|" + modSel + "|" + (modDetail?.text?.length || 0) + "|" + modFlagsOnly + "|" + live.elevated;
+  if (!full && sig === lastModRender && $("#mods")) return;
+  lastModRender = sig;
+  const scroll = $("#modOut")?.scrollTop;
+  $("#view").innerHTML = `<h1>Scans</h1>
+    <p class="sub">Each module runs on demand and keeps its last result. Findings are graded by rules tuned for this machine; a flag means "look at this", not "this is malware".</p>
+    <div class="mods" id="mods">${modules.map(m => `
+      <div class="mod ${modSel === m.id ? "sel" : ""}" data-id="${m.id}">
+        <div><div class="nm">${esc(m.name)}${m.admin ? ' <span class="tag">admin</span>' : ""}</div><div class="ds">${esc(m.desc)}</div></div>
+        <div class="status ${m.status}">${m.status === "running" ? '<span class="spin"></span>Running' : m.status === "done" ? "Done " + fmtTime(m.finished) + (m.ranElevated === false && m.admin ? '<br><span style="color:var(--med)">ran without admin</span>' : "") : m.status === "error" ? "Error" : "Not run"}</div>
+        <div class="counts">${m.status === "done" || m.status === "error" ? `<span class="h">${m.counts.high} high</span><span class="m">${m.counts.med} med</span>` : ""}</div>
+        <div><button class="btn" data-run="${m.id}" ${m.status === "running" ? "disabled" : ""}>${m.status === "idle" ? "Run" : "Rerun"}</button></div>
+      </div>`).join("")}</div>
+    <div id="modDetail"></div>`;
+  $("#mods").onclick = e => {
+    const b = e.target.closest("[data-run]");
+    if (b) { e.stopPropagation(); return run(b.dataset.run); }
+    const m = e.target.closest(".mod"); if (m) openModule(m.dataset.id);
+  };
+  if (modSel && modDetail) renderModDetail();
+  if (scroll && $("#modOut")) $("#modOut").scrollTop = scroll;
+}
+
+function renderModDetail() {
+  const d = modDetail, el = $("#modDetail");
+  if (!el) return;
+  const flagsByLine = {}; (d.flags || []).forEach(f => flagsByLine[f.line] = Math.max(flagsByLine[f.line] ?? -1, SEVN[f.sev]));
+  let body;
+  if (d.table) {
+    body = `<div class="tablewrap"><table><thead><tr><th style="width:28px"></th>${d.table.columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>
+      ${d.table.rows.filter(r => !modFlagsOnly || r.level >= 1).map(r => `<tr title="${esc(r.flags.map(f => f[1]).join("; "))}"><td>${dot(r.level)}</td>${r.cells.map(c => `<td class="mono" title="${esc(c)}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  } else {
+    body = `<pre class="out" id="modOut">${(d.text || "").split("\n").map((l, i) => {
+      const sec = /^=+ .+ =+$/.test(l.trim()); const f = flagsByLine[i];
+      return `<div id="L${i}" class="${sec ? "sec" : f >= 1 ? "f" + f : ""} ${modFlagsOnly && !sec && !(f >= 1) ? "hide" : ""}">${esc(l) || " "}</div>`;
+    }).join("")}</pre>`;
+  }
+  el.innerHTML = `<h2 style="display:flex;gap:12px;align-items:center">${esc(d.name)} output <label class="chk" style="text-transform:none;letter-spacing:0;font-weight:400"><input type="checkbox" id="mfo" ${modFlagsOnly ? "checked" : ""}> Flagged lines only</label></h2>
+    ${d.error ? `<div class="banner bad"><div class="t">${esc(d.error)}${/740|elevation|Access is denied/i.test(d.error) ? " (needs administrator: use Restart as admin)" : ""}</div></div>` : ""}${body}`;
+  $("#mfo").onchange = e => { modFlagsOnly = e.target.checked; lastModRender = ""; renderView(true); };
+  if (d.status === "running" && $("#modOut")) $("#modOut").scrollTop = $("#modOut").scrollHeight;
+}
+
+async function openModule(id, line) {
+  modSel = id; view = "scans"; modDetail = await api("/api/module/" + id);
+  sel = { type: "mod", id }; renderChrome(); renderView(true); renderInspector();
+  if (line != null && !modDetail.table) { const el = $("#L" + line); if (el) el.scrollIntoView({ block: "center" }); }
+}
+
+/* ------------------------------------------------------------ inspector */
+function select(type, id, toView) {
+  sel = { type, id, hash: null };
+  if (toView && toView !== view) go(toView); else renderView(true);
+  renderInspector();
+}
+function renderInspector() {
+  const el = $("#inspector");
+  if (!sel || !live) return;
+  if (sel.type === "proc" || sel.type === "conn") {
+    let p, c;
+    if (sel.type === "conn") { c = live.conns.find(x => connKey(x) === sel.id); p = c && live.procs.find(x => x.pid === c.pid); }
+    else p = live.procs.find(x => x.pid === sel.id);
+    if (!p && !c) { el.innerHTML = `<div class="ins-empty">That ${sel.type === "proc" ? "process has exited" : "connection has closed"}.</div>`; return; }
+    const parent = p && live.procs.find(x => x.pid === p.ppid);
+    const myConns = p ? live.conns.filter(x => x.pid === p.pid) : [];
+    const flags = [...(c?.flags || []), ...(p?.flags || [])];
+    el.innerHTML = `
+      ${c ? `<div class="tag">Connection</div><div class="ins-title mono">${esc(c.ra || c.la)}:${c.rp || c.lp}</div><div class="kv"><div class="k">Host</div><div class="v">${esc(c.host || (c.public ? "no reverse DNS" : "local network"))}</div><div class="k">State</div><div class="v">${c.st} (${c.proto})</div><div class="k">Local</div><div class="v">${esc(c.la)}:${c.lp}</div></div>${c.public ? `<div class="actions"><a class="btn" target="_blank" href="https://www.virustotal.com/gui/ip-address/${encodeURIComponent(c.ra)}">VirusTotal IP</a><a class="btn" target="_blank" href="https://www.abuseipdb.com/check/${encodeURIComponent(c.ra)}">AbuseIPDB</a></div>` : ""}<h2>Owning process</h2>` : `<div class="tag">Process</div>`}
+      ${p ? `<div class="ins-title">${esc(p.name)} <span class="tag">${p.pid}</span></div>
+      <div class="flags">${flags.length ? flags.map(([s, w]) => `<div class="flag">${sevTag(s)}<span>${esc(w)}</span></div>`).join("") : `<div class="flag"><span class="sev info">ok</span><span class="dim">No flags</span></div>`}</div>
+      <div class="kv">
+        <div class="k">Path</div><div class="v">${esc(p.path || "protected / not readable")}</div>
+        <div class="k">Signature</div><div class="v">${p.sig ? esc(p.sig.status + (p.sig.signer ? " · " + p.sig.signer : "")) : p.path ? "checking…" : "-"}</div>
+        <div class="k">Command</div><div class="v">${esc(p.cmd || "-")}</div>
+        <div class="k">Parent</div><div class="v">${parent ? `<a class="ext" href="#" onclick="select('proc',${parent.pid});return false">${esc(parent.name)} (${parent.pid})</a>` : p.ppid + " (exited)"}</div>
+        <div class="k">Started</div><div class="v">${fmtTime(p.start)}</div>
+        <div class="k">CPU / mem</div><div class="v">${p.cpuPct.toFixed(1)}% · ${mb(p.mem)}</div>
+        ${p.title ? `<div class="k">Window</div><div class="v">${esc(p.title)}</div>` : ""}
+        <div class="k">SHA-256</div><div class="v" id="hashv">${sel.hash ? `<a class="ext" target="_blank" href="https://www.virustotal.com/gui/file/${sel.hash}">${sel.hash}</a>` : "-"}</div>
+      </div>
+      <div class="actions">
+        ${p.path ? `<button class="btn" onclick="hashIt('${esc(p.path).replace(/\\/g, "\\\\")}')">Hash + VirusTotal</button><button class="btn" onclick="reveal('${esc(p.path).replace(/\\/g, "\\\\")}')">Show in folder</button>` : ""}
+        <button class="btn danger" onclick="killProc(${p.pid}, '${esc(p.name)}')">End process</button>
+      </div>
+      ${myConns.length ? `<h2>Connections (${myConns.length})</h2>${myConns.slice(0, 40).map(x => `<div class="mono" style="padding:3px 0;color:var(--dim)">${x.st === "Listen" ? "listen " + esc(x.la) + ":" + x.lp : "→ " + esc(x.ra) + ":" + x.rp + (x.host ? " · " + esc(x.host) : "")}</div>`).join("")}` : ""}` : ""}`;
+  } else if (sel.type === "mod") {
+    const m = modules.find(x => x.id === sel.id);
+    if (!m || !modDetail) return;
+    const fl = (modDetail.flags || []).filter(f => SEVN[f.sev] >= 1).sort((a, b) => SEVN[b.sev] - SEVN[a.sev]);
+    el.innerHTML = `<div class="tag">Scan module</div><div class="ins-title">${esc(m.name)}</div><p class="sub" style="margin-top:6px">${esc(m.desc)}</p>
+      <div class="counts" style="margin-bottom:12px"><span class="h">${m.counts.high} high</span><span class="m">${m.counts.med} med</span><span class="l">${m.counts.low} low</span></div>
+      <div class="list">${fl.slice(0, 300).map(f => `<div class="item" style="grid-template-columns:48px 1fr" data-line="${f.line}">${sevTag(f.sev)}<div><div>${esc(f.why)}</div><div class="mono" style="color:var(--mute);white-space:normal;word-break:break-all">${esc(f.text)}</div></div></div>`).join("") || `<div class="empty">No findings.</div>`}</div>`;
+    el.querySelector(".list").onclick = e => { const it = e.target.closest(".item"); if (!it || modDetail.table) return; const L = $("#L" + it.dataset.line); if (L) { L.classList.remove("hide"); L.scrollIntoView({ block: "center" }); } };
+  }
+}
+
+/* ------------------------------------------------------------ actions */
+function go(v) { view = v; renderChrome(); renderView(true); }
+async function run(id) {
+  const m = modules.find(x => x.id === id);
+  if (m.confirm && !confirm(m.confirm)) return;
+  if (m.admin && !live.elevated && !confirm(`${m.name} needs administrator rights to see everything. Run anyway with limited visibility?`)) return;
+  await api("/api/run/" + id, {});
+  modSel = id; tick();
+}
+async function runAll() {
+  for (const m of modules) if (!m.confirm && m.status !== "running" && !m.id.startsWith("msert_full") && (live.elevated || !m.admin)) await api("/api/run/" + m.id, {});
+  tick();
+}
+async function hashIt(path) { const r = await api("/api/hash?path=" + encodeURIComponent(path)); sel.hash = r.sha256; renderInspector(); }
+async function reveal(path) { await api("/api/reveal", { path }); }
+async function killProc(pid, name) { if (!confirm(`End ${name} (${pid})? Unsaved work in it will be lost.`)) return; const r = await api("/api/kill", { pid }); if (!r.ok) alert(r.msg); tick(); }
+async function elevate() {
+  const r = await api("/api/elevate", {});
+  if (!r.ok) { alert(r.msg); return; }
+  connected = false; renderChrome();
+}
+
+$("#nav").onclick = e => { const a = e.target.closest("a[data-v]"); if (a) go(a.dataset.v); };
+$("#runAllBtn").onclick = runAll;
+$("#elevateBtn").onclick = elevate;
+$("#shutdownBtn").onclick = async () => {
+  const running = modules.filter(m => m.status === "running").map(m => m.name);
+  if (!confirm(`Shut down Sentinel?\n\n${running.length ? "Stops " + running.join(", ") + " and every" : "Stops every"} helper process, then closes the server. Finished results are kept.`)) return;
+  try { await api("/api/shutdown", {}); } catch (e) { /* server exits right after answering */ }
+  clearInterval(poller);
+  connected = false; renderChrome();
+  $("#view").innerHTML = `<div class="empty">Sentinel is shut down and its scan processes are stopped. Run Sentinel.cmd as administrator to start it again.</div>`;
+  $("#shutdownBtn").disabled = true; $("#runAllBtn").disabled = true;
+};
+tick();
+const poller = setInterval(tick, 3000);
+</script>
+</body>
+</html>
