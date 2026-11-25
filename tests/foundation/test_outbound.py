@@ -3,7 +3,7 @@ import socket
 import unittest
 
 from sentinel.foundation.errors import ApiError
-from sentinel.foundation.outbound import ResponseTooLarge, address_problem
+from sentinel.foundation.outbound import OutboundClient, ResponseTooLarge, address_problem
 from tests.support import AppEnv, FakeResolver, FakeTransport
 
 PUBLIC = "93.184.216.34"
@@ -155,10 +155,14 @@ class OutboundTests(unittest.TestCase):
         self.out.request("GET", "http://localhost:1234/v1/models", purpose="ai.local", policy="configured_local")
         self.assertEqual(self.transport.sent[-1].ip, "127.0.0.1")
         self.assertEqual(self.resolver.calls, [])  # localhost is never resolved through DNS
-        self.ctx.settings.set("network.outbound_enabled", False)
+        self.ctx.settings.set("network.outbound_enabled", False)  # loopback providers are not internet egress
+        self.out.request("GET", "http://localhost:1234/v1/models", purpose="ai.local", policy="configured_local")
         with self.assertRaises(ApiError) as cm:
-            self.out.request("GET", "http://localhost:1234/v1/models", purpose="ai.local", policy="configured_local")
+            self.out.request("GET", "https://api.example.com/", purpose="test")
         self.assertEqual(cm.exception.code, "feature_unavailable")
+        reserved = OutboundClient(self.ctx.settings, self.ctx.audit, reserved_local_ports=(8765,))
+        with self.assertRaises(ValueError):
+            reserved.allow_local_endpoint("http://127.0.0.1:8765")
 
 
 if __name__ == "__main__":

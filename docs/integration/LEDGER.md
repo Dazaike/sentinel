@@ -114,11 +114,22 @@ Rules (Agent 5):
 
 ## 9. Worktrees
 
-| Agent | Branch | Worktree |
-|---|---|---|
-| 1 Foundation | `agent/01-foundation` | `C:/Users/user/sentinel-wt/a01` |
+| Agent | Branch | Worktree | Base |
+|---|---|---|---|
+| 1 Foundation | `agent/01-foundation` | `C:/Users/user/sentinel-wt/a01` | `35cb87b` (merged ff → `b079f33`) |
+| 2 AI explain | `agent/02-ai` | `C:/Users/user/sentinel-wt/a02` | Wave 1 base |
+| 3 Intelligence | `agent/03-intel` | `C:/Users/user/sentinel-wt/a03` | Wave 1 base |
+| 4 Static analysis | `agent/04-static` | `C:/Users/user/sentinel-wt/a04` | Wave 1 base |
+| 5 Rule proposals | `agent/05-rules` | `C:/Users/user/sentinel-wt/a05` | Wave 1 base |
+| 8 Frontend | `agent/08-frontend` | `C:/Users/user/sentinel-wt/a08` (`ui/node_modules` is a junction to the main tree's install; do not `bun install`/add deps) | Wave 1 base |
 
-(rows appended per wave)
+**Wave 1 base** = the `main` commit titled `lead: freeze foundation contract for Wave 1` (see `git log`). Foundation interfaces are frozen in `docs/api/foundation.md`; changes go through the lead.
+
+## 9b. Foundation freeze notes (Wave 0 review)
+
+- Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.
+- Lead added `LegacyBridge.module_raw(mid)` (raw scan result incl. excluded flags/rows) for rules dry-run and history.
+- `sentinel/app.py` is now lead-owned. Feature tests use `tests.support.AppEnv(packages=[<your package module>])`; do not edit `DEFAULT_PACKAGES`.
 
 ## 10. Decisions log
 
@@ -127,3 +138,6 @@ Rules (Agent 5):
 - D3 Tests must never call legacy `/api/run/*`, `/api/kill`, `/api/elevate`, `/api/shutdown`, `/api/reveal`, never start `live_loop`/`sig_loop`/`status_loop`, never open sockets to anything but an in-process loopback test server, never make real outbound calls.
 - D4 Secrets via Windows DPAPI (CryptProtectData, current-user scope) stored as ciphertext in SQLite; if DPAPI unavailable the credential feature reports unavailable. Never plaintext, never logged, never returned by the API.
 - D5 Safe outbound transport is foundation-owned (both AI and intel need it in parallel): HTTPS-only for public destinations, DNS resolution with all-address validation and IP pinning (anti-rebinding), manual redirect handling with re-validation, response/time caps, audit every request. A separate `configured_local` policy permits loopback HTTP **only** for a user-configured local AI provider. Global setting `network.outbound_enabled` gates everything.
+- D6 `network.outbound_enabled` defaults to **false**. Every user-initiated *public* outbound job fails with `feature_unavailable` until the user enables it (`POST /api/v1/settings`); UI must expose the toggle and explain it. No other code path may change it. Loopback requests to a user-registered local AI endpoint (`policy="configured_local"`) are not internet egress and are not gated by it; they can never redirect off-host, and Sentinel's own port is refused.
+- D7 Credentials enter only through the owning feature's config endpoint (`POST /providers` `api_key`, `POST /intelligence/providers/:id/config` `api_key`) → `ctx.credentials.set(name, secret)`; names `ai.provider.<id>` and `intel.provider.<id>`. Never returned, never logged; responses expose `has_credential` only. If DPAPI is unavailable, those endpoints reject keys with `feature_unavailable`.
+- D8 Rule exceptions must take effect in the legacy grading path without changing legacy detection: Agent 5 delivers pure hook functions; the lead wires them into `server.py` (`live_loop` after `assess_*`, and `module_detail`). Suppressed flags stay visible (like `excludedFlags`).

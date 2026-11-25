@@ -142,11 +142,12 @@ def address_problem(ip):
 
 
 class OutboundClient:
-    def __init__(self, settings, audit, *, resolver=None, transport=None, clock=None):
+    def __init__(self, settings, audit, *, resolver=None, transport=None, clock=None, reserved_local_ports=()):
         self.settings, self.audit = settings, audit
         self.resolver = resolver or system_resolver
         self.transport = transport or SocketTransport()
         self._local = set()  # {(scheme, host, port)}
+        self._reserved = {int(p) for p in reserved_local_ports if p}  # Sentinel's own port: never a provider endpoint
 
     def allow_local_endpoint(self, url):
         """Register a user-configured local endpoint (loopback only) for ``policy="configured_local"``."""
@@ -157,7 +158,10 @@ class OutboundClient:
         if host != "localhost":
             if address_problem(host) != "loopback_address":
                 raise ValueError("configured local endpoints must be loopback addresses")
-        self._local.add((u.scheme, host, u.port or (443 if u.scheme == "https" else 80)))
+        port = u.port or (443 if u.scheme == "https" else 80)
+        if port in self._reserved:
+            raise ValueError("a local endpoint cannot point at Sentinel itself")
+        self._local.add((u.scheme, host, port))
 
     def forget_local_endpoint(self, url):
         u = urlsplit(url)
@@ -173,9 +177,11 @@ class OutboundClient:
 
     def request(self, method, url, *, purpose, policy="public", headers=None, body=None, timeout_s=DEFAULT_TIMEOUT_S,
                 max_bytes=DEFAULT_MAX_BYTES, max_redirects=MAX_REDIRECTS, actor="user", request_id=None):
-        """Perform one request (following validated redirects). Raises feature_unavailable when outbound is off,
-        outbound_blocked for policy violations, upstream_timeout / upstream_error / payload_too_large otherwise."""
-        if not self.enabled():
+        """Perform one request (following validated redirects). Raises feature_unavailable when a public request is made
+        while outbound is off, outbound_blocked for policy violations, upstream_timeout / upstream_error /
+        payload_too_large otherwise. ``configured_local`` (loopback, user-registered endpoint) never leaves the machine,
+        so it is not gated by ``network.outbound_enabled``; it still can never redirect off-host."""
+        if policy == "public" and not self.enabled():
             raise FeatureUnavailable("network.outbound", f"outbound network access is disabled ({SETTING} = false)")
         if policy not in ("public", "configured_local"):
             raise ValueError("policy must be 'public' or 'configured_local'")

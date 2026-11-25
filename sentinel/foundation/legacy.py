@@ -19,6 +19,9 @@ class LegacyBridge(Protocol):
     def module_detail(self, mid: str):
         """Legacy ``module_detail(mid)`` (finding exclusions applied) or None for an unknown module."""
 
+    def module_raw(self, mid: str):
+        """Stored scan result for ``mid`` with NO exclusions applied (excluded flags/rows included) or None."""
+
     def exclusions(self) -> list:
         """Copy of the exclusion list (``results/exclusions.json`` entries)."""
 
@@ -53,6 +56,13 @@ class ServerLegacyBridge:
         with s.EXCL_LOCK:
             return copy.deepcopy(s.module_detail(mid))
 
+    def module_raw(self, mid):
+        s = self._s
+        if mid not in s.MOD_BY_ID:
+            return None
+        r = s.RES.get(mid)  # dict(r) is an atomic C-level copy; a running module may be adding keys meanwhile
+        return copy.deepcopy(dict(r)) if r is not None else None
+
     def exclusions(self):
         s = self._s
         with s.EXCL_LOCK:
@@ -77,4 +87,4 @@ class UnavailableLegacyBridge:
     def _fail(self, *a, **kw):
         raise FeatureUnavailable("legacy", self.reason)
 
-    live_snapshot = module_ids = module_detail = exclusions = rules_source = server_info = _fail
+    live_snapshot = module_ids = module_detail = module_raw = exclusions = rules_source = server_info = _fail

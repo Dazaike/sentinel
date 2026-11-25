@@ -374,14 +374,16 @@ too large -> 413. Hashing is streamed; no copy of the bytes is ever stored. File
 `request(method, url, *, purpose, policy="public"|"configured_local", headers=None, body=None, timeout_s=30, max_bytes=4 MiB,
 max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, headers, body, url, redirects)`.
 
-- Off unless setting `network.outbound_enabled` is true (default **false**): 503 `feature_unavailable`.
+- `public` requests are off unless setting `network.outbound_enabled` is true (default **false**): 503 `feature_unavailable`.
+  `configured_local` requests (loopback, user-registered endpoint) are not gated by that setting (lead decision after Wave 0).
 - `public`: HTTPS only; every resolved address must be global unicast (403 `outbound_blocked`, `details.reason` one of
   `non_https, invalid_url, invalid_scheme, credentials_in_url, resolution_failed, loopback_address, private_address,
   link_local_address, multicast_address, unspecified_address, reserved_address, redirect_limit, local_endpoint_not_configured`);
   IPv4-mapped / 6to4 / Teredo / NAT64 embedded addresses are checked too. The connection is pinned to the validated IP with TLS
   SNI + hostname verification. Redirects are re-validated hop by hop; `Authorization`/`Cookie`/`X-Api-Key` are dropped on cross-host redirects.
 - `configured_local`: http/https to loopback only, and only for endpoints registered with `ctx.outbound.allow_local_endpoint(url)`
-  (`forget_local_endpoint(url)`); `localhost` maps to 127.0.0.1 without DNS.
+  (`forget_local_endpoint(url)`); `localhost` maps to 127.0.0.1 without DNS. Sentinel's own port is rejected (`ValueError`).
+  A redirect from a local endpoint to anything not registered is blocked, so local never silently becomes cloud.
 - Errors: 413 `payload_too_large` (response cap), 504 `upstream_timeout`, 502 `upstream_error`.
 - Every hop is audited (`category="outbound"`): purpose, method, host, port, path without query, status, bytes. Never headers or bodies.
 - Never use `urllib`, `requests`, or raw sockets elsewhere: env proxies are not consulted here, and tests inject `resolver`/`transport`.
@@ -404,7 +406,8 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
 ## 13. Legacy bridge
 
 `LegacyBridge` methods (all return deep copies): `live_snapshot()`, `module_ids()`, `module_detail(mid)` (finding exclusions applied;
-`None` for unknown), `exclusions()`, `rules_source()` -> `{"text_rules": RULES, "sev": SEV, "functions": {assess_proc, assess_conn,
+`None` for unknown), `module_raw(mid)` (stored scan result with NO exclusions applied, so excluded flags/rows are included; `None`
+for unknown or never-run; added by lead after Wave 0), `exclusions()`, `rules_source()` -> `{"text_rules": RULES, "sev": SEV, "functions": {assess_proc, assess_conn,
 flag_text, judge_vt, staging_grade, csv_table, hollows_table, level, excl_for_proc, excl_for_conn, excl_for_finding, row_key}}`,
 `server_info()` -> `{port, elevated, modules}`. Production: `ServerLegacyBridge(server_module)`; tests: `FakeLegacyBridge`.
 

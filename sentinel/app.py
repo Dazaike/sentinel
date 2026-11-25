@@ -153,7 +153,7 @@ def build_app(config, packages=None, *, legacy=None, clock=None, resolver=None, 
     analyses = AnalysisRepo(db, clock)
     legacy = legacy or UnavailableLegacyBridge()
     investigations = InvestigationService(db, clock, audit, evidence, observations, artifacts, legacy)
-    outbound = OutboundClient(settings, audit, resolver=resolver, transport=transport)
+    outbound = OutboundClient(settings, audit, resolver=resolver, transport=transport, reserved_local_ports=(config.port,))
     if protector == "default":
         prot, reason = default_protector()
     else:

@@ -66,6 +66,11 @@ class FakeLegacyBridge:
         self.calls.append(("module_detail", mid))
         return copy.deepcopy(self.modules.get(mid))
 
+    def module_raw(self, mid):
+        """Fixture modules hold raw results; ``module_detail`` above returns them unchanged (no exclusions applied)."""
+        self.calls.append(("module_raw", mid))
+        return copy.deepcopy(self.modules.get(mid))
+
     def exclusions(self):
         return copy.deepcopy(self.excl)
 
