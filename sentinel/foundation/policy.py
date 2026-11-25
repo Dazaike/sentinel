@@ -65,6 +65,7 @@ DEFAULT_ACTIONS = {
     "sandbox.cleanup": ("sandbox", True, True, False, ""),
     "history.baseline_approve": ("history", True, True, False, ""),
     "history.export_raw": ("history", True, True, False, ""),
+    "history.storage_cleanup": ("history", True, True, False, ""),
 }
 
 
