@@ -103,7 +103,7 @@ export interface ModuleDetail extends ModuleSummary {
   table?: ModuleTable | null
 }
 
-export type View = "overview" | "processes" | "network" | "capture" | "scans" | "exclusions"
+export type View = "overview" | "processes" | "network" | "capture" | "scans" | "exclusions" | "investigations" | "audit" | "settings"
 
 export type ExclusionKind = "process" | "ip" | "host" | "port" | "finding"
 

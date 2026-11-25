@@ -1,5 +1,17 @@
 import type { ReactNode } from "react"
-import { Camera01Icon, CpuIcon, DashboardSquare01Icon, GlobalIcon, PowerIcon, Radar01Icon, UserShield01Icon, ViewOffSlashIcon } from "@hugeicons/core-free-icons"
+import {
+  AuditIcon,
+  Camera01Icon,
+  CpuIcon,
+  DashboardSquare01Icon,
+  GlobalIcon,
+  InvestigationIcon,
+  PowerIcon,
+  Radar01Icon,
+  Settings02Icon,
+  UserShield01Icon,
+  ViewOffSlashIcon,
+} from "@hugeicons/core-free-icons"
 import type { IconSvgElement } from "@hugeicons/react"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -125,6 +137,9 @@ const NAV: { v: View; label: string; icon: IconSvgElement }[] = [
   { v: "capture", label: "Capture watch", icon: Camera01Icon },
   { v: "scans", label: "Scans", icon: Radar01Icon },
   { v: "exclusions", label: "Exclusions", icon: ViewOffSlashIcon },
+  { v: "investigations", label: "Investigations", icon: InvestigationIcon },
+  { v: "audit", label: "Audit log", icon: AuditIcon },
+  { v: "settings", label: "Settings", icon: Settings02Icon },
 ]
 
 export function Nav({
@@ -157,7 +172,7 @@ export function Nav({
     <nav aria-label="Sections" className="flex flex-col gap-0.5 border-r bg-panel px-2 py-2.5">
       {NAV.map(({ v, label, icon }) => (
         <div key={v} className="contents">
-          {v === "scans" && <Separator className="mx-1 my-2 w-auto" />}
+          {(v === "scans" || v === "investigations") && <Separator className="mx-1 my-2 w-auto" />}
           <button
             type="button"
             aria-current={view === v ? "page" : undefined}

@@ -12,6 +12,16 @@ import { NetworkView } from "@/views/Network"
 import { needsReview, OverviewView } from "@/views/Overview"
 import { ProcessesView } from "@/views/Processes"
 import { ScansView, type FocusLine } from "@/views/Scans"
+import { AuditView } from "@/features/audit/AuditView"
+import { ExplainProvider } from "@/features/investigations/explain"
+import { InvestigationsView } from "@/features/investigations/InvestigationsView"
+import { SettingsView } from "@/features/settings/SettingsView"
+
+// Dev-only, opt-in (`?fixtures` on the Vite dev server): answers not-yet-merged feature endpoints with
+// synthetic data. `import.meta.env.DEV` is statically false in production builds, so this branch and the
+// fixture modules are dropped from the bundle.
+const FIXTURES = import.meta.env.DEV && new URLSearchParams(location.search).has("fixtures")
+if (FIXTURES) (await import("@/features/dev/__fixtures__/transport")).installFixtureTransport()
 
 export default function App() {
   const { confirm, notify } = useDialogs()
@@ -29,6 +39,7 @@ export default function App() {
   const [modDetail, setModDetail] = useState<ModuleDetail | null>(null)
   const [modFlagsOnly, setModFlagsOnly] = useState(false)
   const [focus, setFocus] = useState<FocusLine | null>(null)
+  const [invSel, setInvSel] = useState<string | null>(null)
 
   // The poller reads these outside React's render cycle.
   const modSelRef = useRef<string | null>(null)
@@ -194,6 +205,9 @@ export default function App() {
         Sentinel is shut down and its scan processes are stopped. Run <span className="font-mono text-foreground">Sentinel.cmd</span> as administrator to start it again.
       </p>
     )
+  else if (view === "investigations") body = <InvestigationsView selected={invSel} onSelect={setInvSel} />
+  else if (view === "settings") body = <SettingsView />
+  else if (view === "audit") body = <AuditView />
   else if (!live) body = <p className="px-6 py-5 text-muted-foreground">{connected ? "Collecting first snapshot…" : "Sentinel server is not reachable."}</p>
   else if (view === "overview")
     body = <OverviewView live={live} modules={modules} items={needsReview(live, modules, select, openModule)} go={go} elevate={elevate} />
@@ -241,31 +255,54 @@ export default function App() {
       />
     )
 
+  // Investigation, audit and settings screens use the full width; the live Inspector belongs to the monitoring views.
+  const wide = view === "investigations" || view === "settings" || view === "audit"
+
   return (
     <ExclusionsProvider onChanged={refresh}>
-      <div className="grid h-full grid-rows-[48px_minmax(0,1fr)]">
-        <Header live={live} connected={connected} stopped={stopped} running={modules.some((m) => m.status === "running")} elevate={elevate} runAll={runAll} shutdown={shutdown} />
-        <div className="grid min-h-0 grid-cols-[196px_minmax(0,1fr)_340px] 2xl:grid-cols-[208px_minmax(0,1fr)_400px]">
-          <Nav view={view} go={go} live={live} modules={modules} exclusions={exclusions.length} />
-          <main className="min-h-0 min-w-0">{body}</main>
-          <aside aria-label="Inspector" className="min-h-0 min-w-0 overflow-auto border-l bg-panel p-4">
-            <Inspector
-              key={selKey}
-              sel={sel}
-              live={live}
-              modules={modules}
-              detail={modDetail}
-              select={(pid) => select("proc", pid)}
-              kill={kill}
-              go={go}
-              onFinding={(line) => {
-                if (view !== "scans") setView("scans")
-                setFocus({ line, n: Date.now() })
-              }}
-            />
-          </aside>
+      <ExplainProvider
+        onOpen={(id) => {
+          setInvSel(id)
+          setView("investigations")
+        }}
+      >
+        <div className={FIXTURES ? "grid h-full grid-rows-[auto_48px_minmax(0,1fr)]" : "grid h-full grid-rows-[48px_minmax(0,1fr)]"}>
+          {FIXTURES && (
+            <div role="status" className="bg-med/15 px-4 py-1 text-xs text-med">
+              Dev fixture mode: AI, intelligence, static analysis and rule data is synthetic test data, not from this PC.
+            </div>
+          )}
+          <Header live={live} connected={connected} stopped={stopped} running={modules.some((m) => m.status === "running")} elevate={elevate} runAll={runAll} shutdown={shutdown} />
+          <div
+            className={
+              wide
+                ? "grid min-h-0 grid-cols-[196px_minmax(0,1fr)] 2xl:grid-cols-[208px_minmax(0,1fr)]"
+                : "grid min-h-0 grid-cols-[196px_minmax(0,1fr)_340px] 2xl:grid-cols-[208px_minmax(0,1fr)_400px]"
+            }
+          >
+            <Nav view={view} go={go} live={live} modules={modules} exclusions={exclusions.length} />
+            <main className="min-h-0 min-w-0">{body}</main>
+            {!wide && (
+              <aside aria-label="Inspector" className="min-h-0 min-w-0 overflow-auto border-l bg-panel p-4">
+                <Inspector
+                  key={selKey}
+                  sel={sel}
+                  live={live}
+                  modules={modules}
+                  detail={modDetail}
+                  select={(pid) => select("proc", pid)}
+                  kill={kill}
+                  go={go}
+                  onFinding={(line) => {
+                    if (view !== "scans") setView("scans")
+                    setFocus({ line, n: Date.now() })
+                  }}
+                />
+              </aside>
+            )}
+          </div>
         </div>
-      </div>
+      </ExplainProvider>
     </ExclusionsProvider>
   )
 }
