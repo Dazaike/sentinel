@@ -130,6 +130,7 @@ Rules (Agent 5):
 - Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.
 - Lead added `LegacyBridge.module_raw(mid)` (raw scan result incl. excluded flags/rows) for rules dry-run and history.
 - `sentinel/app.py` is now lead-owned. Feature tests use `tests.support.AppEnv(packages=[<your package module>])`; do not edit `DEFAULT_PACKAGES`.
+- Wave 1 merges: intel (`f332e68`) merged first. Ledger §8 intel item status gains `unsupported` (general search). Lead hardened foundation outbound after Agent 3's report: cross-host redirects keep only Accept/Accept-Language/User-Agent and never re-send a body.
 
 ## 10. Decisions log
 

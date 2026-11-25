@@ -21,6 +21,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 import hashlib
 
+try:  # sentinel.rules exceptions (ledger D8); legacy grading stays exactly as before if unavailable
+    from sentinel.rules.hooks import active_flags, apply_live, apply_module, engine_for
+except Exception:  # noqa: BLE001
+    def engine_for(app): return None
+    def apply_live(procs, conns, engine): return procs, conns
+    def apply_module(mid, result, engine): return result
+    def active_flags(mid, flags, table, engine): return flags
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODDIR = os.path.join(ROOT, "modules")
 TOOLS = os.path.join(ROOT, "tools")
@@ -263,8 +271,9 @@ def live_loop():
                     "start": filetime(e["start"]), "stop": filetime(e["stop"]),
                     "inUse": bool(e["start"]) and not e["stop"],
                 })
+            plist, conns = apply_live(list(procs.values()), conns, engine_for(V1))
             with LOCK:
-                LIVE.update(procs=list(procs.values()), conns=conns, consent=consent, ts=now, error=None)
+                LIVE.update(procs=plist, conns=conns, consent=consent, ts=now, error=None)
         except Exception as e:  # keep the loop alive; surface the error in the UI
             with LOCK:
                 LIVE["error"] = f"{type(e).__name__}: {e}"
@@ -628,11 +637,13 @@ def visible_flags(mid, flags):
 def module_summary(m):
     r = RES.get(m["id"]) or {}
     fl = visible_flags(m["id"], r.get("flags"))
+    excluded = len(r.get("flags") or []) - len(fl)
+    fl = active_flags(m["id"], fl, r.get("table"), engine_for(V1))
     counts = {k: sum(1 for f in fl if f["sev"] == k) for k in SEV}
     return {**{k: m.get(k) for k in ("id", "name", "desc", "admin", "confirm")},
             "status": r.get("status", "idle"), "started": r.get("started"), "finished": r.get("finished"),
             "error": r.get("error"), "counts": counts, "ranElevated": r.get("elevated"),
-            "excludedCount": len(r.get("flags") or []) - len(fl),
+            "excludedCount": excluded,
             "top": sorted([f for f in fl if SEV[f["sev"]] >= 2], key=lambda f: -SEV[f["sev"]])[:40]}
 
 
@@ -647,7 +658,7 @@ def module_detail(mid):
             apply_excl(row, excl_for_finding(mid, row["key"]))
             rows.append(row)
         r["table"] = {**r["table"], "rows": rows}
-    return {**module_summary(MOD_BY_ID[mid]), **r}
+    return apply_module(mid, {**module_summary(MOD_BY_ID[mid]), **r}, engine_for(V1))
 
 
 # ---------------------------------------------------------------- /api/v1 (sentinel package; legacy endpoints never depend on it)

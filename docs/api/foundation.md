@@ -63,7 +63,7 @@ directly — use the services below; register job types / binders / settings / l
 
 ## 3. `AppConfig` and `ctx` (`AppContext`)
 
-`AppConfig(data_dir, port, token, dev_origin=None, light_workers=2, heavy_workers=1, light_queue=32, heavy_queue=4,
+`AppConfig(data_dir, port, token, dev_origin=None, light_workers=4, heavy_workers=1, light_queue=32, heavy_queue=4,
 artifact_max_bytes=512 MiB, artifact_roots=None, sse_max_streams=4, sse_max_lifetime_s=600.0, sse_heartbeat_s=15.0, start_jobs=True)`.
 `default_config(*, port, token, results_dir=None, **overrides)`: `data_dir` = `$SENTINEL_DATA_DIR` or `results_dir` or `<repo>/results`;
 `dev_origin` = `$SENTINEL_DEV_ORIGIN`.
@@ -380,7 +380,9 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
   `non_https, invalid_url, invalid_scheme, credentials_in_url, resolution_failed, loopback_address, private_address,
   link_local_address, multicast_address, unspecified_address, reserved_address, redirect_limit, local_endpoint_not_configured`);
   IPv4-mapped / 6to4 / Teredo / NAT64 embedded addresses are checked too. The connection is pinned to the validated IP with TLS
-  SNI + hostname verification. Redirects are re-validated hop by hop; `Authorization`/`Cookie`/`X-Api-Key` are dropped on cross-host redirects.
+  SNI + hostname verification. Redirects are re-validated hop by hop. On a cross-host redirect only `Accept`, `Accept-Language`
+  and `User-Agent` survive, and a request that still carries a body is blocked (`cross_host_redirect_with_body`), because an
+  approval binds one destination.
 - `configured_local`: http/https to loopback only, and only for endpoints registered with `ctx.outbound.allow_local_endpoint(url)`
   (`forget_local_endpoint(url)`); `localhost` maps to 127.0.0.1 without DNS. Sentinel's own port is rejected (`ValueError`).
   A redirect from a local endpoint to anything not registered is blocked, so local never silently becomes cloud.

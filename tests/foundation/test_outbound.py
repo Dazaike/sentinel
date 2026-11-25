@@ -113,14 +113,19 @@ class OutboundTests(unittest.TestCase):
         self.transport.responses = [(301, {"location": "/a"}, b"")] * 4
         self.blocked("https://api.example.com/", "redirect_limit", max_redirects=3)
         self.transport.sent.clear()
-        self.transport.responses = [(307, {"location": "https://other.example.com/b"}, b""), (200, {}, b"done")]
-        r = self.out.request("POST", "https://api.example.com/a", purpose="test", body=b"{}",
-                             headers={"Authorization": "Bearer abcdefgh123", "X-Other": "1"})
+        self.transport.responses = [(307, {"location": "https://other.example.com/b"}, b"")]
+        with self.assertRaises(ApiError) as cm:
+            self.out.request("POST", "https://api.example.com/a", purpose="test", body=b"{}")
+        self.assertEqual(cm.exception.details["reason"], "cross_host_redirect_with_body")
+        self.assertEqual(len(self.transport.sent), 1)  # the body never reached the second host
+        self.transport.sent.clear()
+        self.transport.responses = [(302, {"location": "https://other.example.com/b"}, b""), (200, {}, b"done")]
+        r = self.out.request("GET", "https://api.example.com/a", purpose="test",
+                             headers={"Authorization": "Bearer abcdefgh123", "Key": "k1", "Auth-Key": "k2", "Accept": "application/json"})
         self.assertEqual((r.status, r.body, r.url), (200, b"done", "https://other.example.com/b"))
         second = self.transport.sent[1]
-        self.assertEqual((second.method, second.host, second.body), ("POST", "other.example.com", b"{}"))
-        self.assertNotIn("Authorization", second.headers)  # credentials never follow a cross-host redirect
-        self.assertEqual(second.headers["X-Other"], "1")
+        self.assertEqual((second.method, second.host), ("GET", "other.example.com"))
+        self.assertEqual({k for k in second.headers if k != "Host"}, {"Accept"})  # only allowlisted headers follow
 
     def test_size_and_time_caps(self):
         self.enable()

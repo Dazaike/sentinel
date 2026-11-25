@@ -28,6 +28,7 @@ DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 30.0
 MAX_REDIRECTS = 3
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
+SAFE_CROSS_HOST_HEADERS = {"accept", "accept-language", "user-agent"}
 
 
 @dataclass
@@ -222,10 +223,15 @@ class OutboundClient:
             if status in REDIRECTS and rh.get("location"):
                 nxt = urljoin(current, rh["location"])
                 hops.append({"status": status, "host": target["host"]})
-                if urlsplit(nxt).hostname != target["host"]:
-                    headers = {k: v for k, v in headers.items() if k.lower() not in ("authorization", "cookie", "x-api-key", "x-apikey")}
                 if status == 303 or (status in (301, 302) and method not in ("GET", "HEAD")):
                     method, body = "GET", None
+                if (urlsplit(nxt).hostname or "").lower() != target["host"]:
+                    # An approval binds one destination: a body (AI payload, form data) never follows to another host,
+                    # and only non-identifying headers survive (provider auth headers vary: Key, Auth-Key, x-apikey...).
+                    if body is not None:
+                        self._audit(purpose, method, target, status, 0, "blocked:cross_host_redirect_with_body", actor, request_id)
+                        raise OutboundBlocked("cross_host_redirect_with_body", "a request body is never re-sent to another host")
+                    headers = {k: v for k, v in headers.items() if k.lower() in SAFE_CROSS_HOST_HEADERS}
                 current = nxt
                 continue
             return OutboundResponse(status, rh, data, current, hops)

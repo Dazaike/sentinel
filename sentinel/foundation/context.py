@@ -9,7 +9,7 @@ class AppConfig:
     port: int  # the legacy server's port (Host/Origin checks)
     token: str  # the per-run API token (same one server.py injects into the UI)
     dev_origin: Optional[str] = None  # e.g. "http://localhost:5173" (SENTINEL_DEV_ORIGIN)
-    light_workers: int = 2
+    light_workers: int = 4  # AI and intel jobs are network-bound and can hold a worker for minutes
     heavy_workers: int = 1
     light_queue: int = 32
     heavy_queue: int = 4
