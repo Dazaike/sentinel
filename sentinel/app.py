@@ -42,7 +42,7 @@ PACKAGE_RANGES = {
     "sentinel.sandbox": (600, 699), "sentinel.history": (700, 799),
 }
 # Feature packages composed in production, in merge order. The lead appends entries as packages are integrated.
-DEFAULT_PACKAGES = ()
+DEFAULT_PACKAGES = ("sentinel.intel",)
 
 
 def default_config(*, port, token, results_dir=None, **overrides):
