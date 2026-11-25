@@ -650,6 +650,35 @@ def module_detail(mid):
     return {**module_summary(MOD_BY_ID[mid]), **r}
 
 
+# ---------------------------------------------------------------- /api/v1 (sentinel package; legacy endpoints never depend on it)
+
+V1 = None  # sentinel.app.App once start_v1() succeeds
+
+
+def start_v1():
+    """Build the v1 API beside the legacy server. Any failure leaves V1 = None: /api/v1 answers 503, legacy is unaffected."""
+    global V1
+    try:
+        from sentinel.app import build_app, default_config
+        from sentinel.foundation.legacy import ServerLegacyBridge
+        V1 = build_app(default_config(port=PORT, token=TOKEN, results_dir=RESULTS), legacy=ServerLegacyBridge(sys.modules[__name__]))
+    except Exception as e:
+        V1 = None
+        print(f"Sentinel v1 API unavailable: {type(e).__name__}: {e}", flush=True)
+
+
+def v1_dispatch(h):
+    """Route /api/v1 paths to the v1 app, which does its own Host/Origin/token checks. True if handled."""
+    p = urlparse(h.path).path
+    if p != "/api/v1" and not p.startswith("/api/v1/"):
+        return False
+    if V1 is None:
+        h._send(503, {"error": {"code": "v1_unavailable", "message": "The v1 API is not available; legacy endpoints still work.",
+                                "request_id": None}})
+        return True
+    return V1.handle(h)
+
+
 # ---------------------------------------------------------------- HTTP
 
 class H(BaseHTTPRequestHandler):
@@ -670,6 +699,8 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        if v1_dispatch(self):
+            return
         if not self._ok_origin():
             return self._send(403, {"error": "bad host"})
         u = urlparse(self.path)
@@ -717,6 +748,8 @@ class H(BaseHTTPRequestHandler):
         self._send(404, {})
 
     def do_POST(self):
+        if v1_dispatch(self):
+            return
         if not self._ok_origin() or self.headers.get("X-Token") != TOKEN:
             return self._send(403, {"error": "forbidden"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -830,6 +863,7 @@ if __name__ == "__main__":
         sys.exit(0)
     load_results()
     load_exclusions()
+    start_v1()
     httpd = serve()
     for fn in (live_loop, sig_loop, status_loop):
         threading.Thread(target=fn, daemon=True).start()
