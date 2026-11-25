@@ -3,7 +3,7 @@ import hashlib
 import json
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 SCHEMA_VERSION = 1
 
@@ -33,10 +33,6 @@ def parse_iso(s):
         s = s[:-1] + "+00:00"
     dt = datetime.fromisoformat(s)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
-def plus(dt, seconds):
-    return dt + timedelta(seconds=seconds)
 
 
 def new_id(prefix):

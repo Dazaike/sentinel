@@ -9,7 +9,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from .errors import ApiError, NotFound, QueueFull, ValidationFailed
+from .errors import ApiError, NotFound, QueueFull
 from .schema import check_schema, ensure
 from .util import SCHEMA_VERSION, dumps, iso, loads, new_id
 

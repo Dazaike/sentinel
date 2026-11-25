@@ -23,8 +23,6 @@ from tests.support.http import raw_request
 
 
 class _Handler(BaseHTTPRequestHandler):
-    app = None
-
     def log_message(self, *a):
         pass
 
