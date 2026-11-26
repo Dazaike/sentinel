@@ -1,5 +1,6 @@
 """History service: recorder, baselines, replays, watchlists, false-positive journal, detector health and storage."""
 import ipaddress
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,8 @@ from .recorder import GAP_S, Recorder, dump_stats
 from .replay import Replays
 from .timeline import fp_out, hit_out
 
+log = logging.getLogger("sentinel.history.service")
+
 DECISIONS = ("false_positive", "true_positive", "benign_expected", "needs_more_info", "inconclusive")
 CLEANUP_TABLES = (("hist_event", "COALESCE(at, recorded_at)"), ("hist_coverage", "end"), ("hist_watch_hit", "at"),
                   ("hist_process", "last_seen"), ("hist_conn", "last_seen"), ("hist_item", "last_seen"),
@@ -23,6 +26,7 @@ KEPT_TABLES = ("hist_baseline", "hist_fp_review", "hist_replay", "hist_export")
 CLEANUP_PARAMS_SCHEMA = {"type": "object", "additionalProperties": False,
                          "properties": {"before": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}}}
 HOST_RE = re.compile(r"^(\*\.)?([a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}$")
+CLEANUP_TARGET = {"scope": "history"}
 NAME_RE = re.compile(r"^[^\\/:*?\"<>|]{1,260}$")
 
 
@@ -32,6 +36,12 @@ class HistoryService:
         self.recorder = Recorder(ctx, start=start_worker)
         self.baselines = Baselines(ctx, self.recorder)
         self.replays = Replays(ctx)
+
+    def close(self, timeout=10.0):
+        """Called by ``App.close()`` before ``jobs.shutdown()``/``db.close_all()``: stop the recorder worker and join it
+        (bounded), so no history thread uses its database connection while it is being closed."""
+        if not self.recorder.stop(timeout):
+            log.warning("history recorder did not stop within %ss", timeout)
 
     # ---------------------------------------------------------------- watchlists
 
@@ -55,7 +65,9 @@ class HistoryService:
                 err = "must be an IP address"
         elif kind == "host":
             v = v.lower().rstrip(".")
-            err = None if HOST_RE.match(v) and v.count(".") >= 1 else "must be a host name; only a leading '*.' wildcard is allowed"
+            # a '*.' wildcard must leave at least two labels (e.g. '*.example.com'): '*.com' would watch a whole TLD
+            ok = HOST_RE.match(v) and v.count(".") >= (2 if v.startswith("*.") else 1)
+            err = None if ok else "must be a host name; only a leading '*.' wildcard followed by at least two labels is allowed"
         elif kind == "port":
             err = None if v.isdigit() and 0 < int(v) < 65536 else "must be a port number 1-65535"
             v = str(int(v)) if not err else v
@@ -281,6 +293,9 @@ class HistoryService:
                                 "Deleted rows free pages inside the database file; the file does not shrink until SQLite reuses them."]}
 
     def bind_cleanup(self, ctx, target, params):
+        if target != CLEANUP_TARGET:
+            raise ValidationFailed("invalid approval target", [{"path": "$.target", "code": "invalid",
+                                                               "message": 'target must be exactly {"scope": "history"}'}])
         cutoff = self._cutoff((params or {}).get("before"))
         if cutoff > iso(ctx.clock.now()):
             raise ValidationFailed("cutoff in the future", [{"path": "$.params.before", "code": "range", "message": "must be in the past"}])
@@ -295,9 +310,9 @@ class HistoryService:
         cutoff = self._cutoff(params.get("before"))
         if not approval_id:
             raise ApiError("approval_required", "cleanup deletes data and requires a history.storage_cleanup approval",
-                           details={"approval_request": {"action": "history.storage_cleanup", "target": {"scope": "history"},
+                           details={"approval_request": {"action": "history.storage_cleanup", "target": dict(CLEANUP_TARGET),
                                                          "params": {"before": cutoff[:10]}, "confirm": True}})
-        self.ctx.approvals.consume(approval_id, action="history.storage_cleanup", target={"scope": "history"}, params=params,
+        self.ctx.approvals.consume(approval_id, action="history.storage_cleanup", target=dict(CLEANUP_TARGET), params=params,
                                    request_id=request_id)
         deleted = {}
         with self.recorder._lock, self.ctx.db.transaction() as conn:

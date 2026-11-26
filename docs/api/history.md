@@ -64,6 +64,7 @@ query parameters, wildcard watchlist values, unknown evidence refs), 409 `confli
 
 New evidence after a raw-export approval, other row counts before cleanup, or another baseline → `approval_invalid`
 (`changed`). Approvals are single use (`consumed`). The preview shows what will happen (item counts, kinds, rows).
+`history.storage_cleanup` accepts only the exact target `{"scope": "history"}`; any other target → 422 at issue.
 
 ## 3. UI contract examples (fixture output)
 
@@ -272,7 +273,9 @@ HTML via `html.escape` only into `<table>/<pre>/<ul>` text, one hashed inline st
 "Content-Security-Policy" content="default-src 'none'; style-src 'sha256-…'; img-src 'none'; … script-src 'none'; base-uri 'none'; form-action 'none'">`,
 `<meta name="referrer" content="no-referrer">`, no links, images, scripts, forms or external URLs as markup; Markdown
 with every markup character backslash-escaped (no links/images/autolinks/HTML can form) and raw data in fences longer
-than any backtick run inside; JSON with `<`, `>`, `&` escaped as `\u003c`, `\u003e`, `\u0026`. Max 8 MiB (413).
+than any backtick run inside; JSON with `<`, `>`, `&` escaped as `\u003c`, `\u003e`, `\u0026`. Every format (raw data
+included) has bidi embedding/override/isolate controls (U+202A–202E, U+2066–2069) stripped, so a sample-controlled
+`invoice<U+202E>fdp.exe` cannot display reordered. Max 8 MiB (413).
 Each export is logged in `hist_export` (sha256, size, raw flag, approval id) and audited; the content is not stored.
 
 ### Watchlists, hits, reviews, health, storage
@@ -292,7 +295,8 @@ Each export is logged in `hist_export` (sha256, size, raw flag, approval id) and
 ```
 
 Watchlist values are exact (normalized: lower-case, `ipaddress` canonical form, absolute path key); only `host`
-accepts a leading `*.`. A hit is recorded once per (watchlist, subject); new entries are matched retroactively against
+accepts a leading `*.`, followed by at least two labels (`*.example.test`; `*.com` → 422). A hit is recorded once per
+(watchlist, subject); new entries are matched retroactively against
 the last 30 days of recorded observations (`retroactive: true`). Poll `GET /watchlists/hits?after=<next_after>` for
 local notifications. Kinds match: `sha256`/`path`/`name`/`signer` → processes and scan items (hash/path/signer only
 when recorded); `ip`/`host`/`port` → connections.
@@ -320,11 +324,13 @@ Storage: `{"database": {"size_bytes", "wal_bytes", "free_pages_bytes"}, "disk": 
 
 - `ctx.services["history"]` = `HistoryService`: `.recorder` (`Recorder`), `.baselines` (`Baselines`), `.replays`
   (`Replays`), `create_watch`, `list_watch`, `delete_watch`, `list_hits`, `add_review`, `list_reviews`, `health`,
-  `storage`, `cleanup`.
+  `storage`, `cleanup`, `close(timeout=10.0)` (called by `App.close()` before `jobs.shutdown()`/`db.close_all()`:
+  stops and joins the recorder worker).
 - `Recorder.offer_live(procs, conns, ts) -> bool`, `offer_module(mid, result, source="hook") -> bool`,
   `offer_error(source, message) -> bool` (all non-blocking), `process(item)` (worker step, used by tests),
   `process_module(mid, result, source)` (idempotent by content digest), `sync_modules()` (lazy recording from
-  `ctx.legacy.module_raw`; called by baselines and health), `stats`, `drain(timeout)`, `stop()`.
+  `ctx.legacy.module_raw`; called by baselines and health), `stats`, `drain(timeout)`, `stop(timeout=10.0) -> bool`
+  (signals the worker, joins it with a bounded wait; True once the worker has exited).
 - `sentinel.history.hooks`: `recorder_for(app)`, `record_live(app, procs, conns, ts)`, `record_live_error(app, message)`,
   `record_module(app, mid, result)` — never raise, return False when nothing was queued.
 - `sentinel.history.timeline`: `build_timeline(ctx, inv_id, window_s=120) -> (subject, items, gaps, limitations)`,
@@ -362,8 +368,10 @@ coverage intervals (gap > 30 s → `monitor.gap` event), collector errors (count
 scan results (items keyed by legacy row key or `section | line`; first scan is the reference, later scans emit
 `item.added|changed|removed`, at most 500 events per scan then `scan.events_capped`; scanner-recorded SHA-256 →
 `hist_file_version`, a new hash for a known path → `file.hash_changed`), watchlist hits. In-memory state is bounded
-(50 000 identities/connections, then pruned to the current snapshot / last hour). The worker exits when the app's job
-manager shuts down (see handoff: proposed package close hook).
+(50 000 identities/connections, then pruned to the current snapshot / last hour). Shutdown: `HistoryService.close()`
+(run by `App.close()` before the job manager and database close) sets the stop flag and joins the worker; a batch in
+progress aborts at its next row, its transaction rolls back (that snapshot is simply not recorded) and in-memory state
+is reset, so the worker no longer uses its database connection once `close()` returns. Queued items are discarded.
 
 ## 7. Storage tables (migration 700)
 
