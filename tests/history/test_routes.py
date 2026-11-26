@@ -38,6 +38,17 @@ class FpReviewTests(unittest.TestCase):
 
 
 class WatchlistRouteTests(unittest.TestCase):
+    def test_host_wildcard_needs_a_registrable_name_beyond_the_public_suffix(self):
+        """QA-50: '*.co.uk' watches a whole registry, like '*.com'."""
+        with history_env() as env:
+            for v in ("*.com", "*.co.uk", "*.COM.AU", "*.ne.jp", "*.org.br.", "*.github.io", "*.blogspot.com"):
+                r = env.client.post("/watchlists", {"name": "w", "kind": "host", "value": v})
+                self.assertEqual(r.status, 422, (v, r.body[:200]))
+            for v in ("*.example.co.uk", "*.example.com.au", "*.example.com", "*.example.test", "*.user.github.io",
+                      "co.uk", "*.kyoto.jp"):
+                r = env.client.post("/watchlists", {"name": "w", "kind": "host", "value": v})
+                self.assertEqual(r.status, 201, (v, r.body[:200]))
+
     def test_crud(self):
         with history_env() as env:
             w = env.client.post("/watchlists", {"name": "hash", "kind": "sha256", "value": "A" * 64}).json()

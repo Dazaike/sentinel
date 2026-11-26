@@ -26,8 +26,24 @@ KEPT_TABLES = ("hist_baseline", "hist_fp_review", "hist_replay", "hist_export")
 CLEANUP_PARAMS_SCHEMA = {"type": "object", "additionalProperties": False,
                          "properties": {"before": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"}}}
 HOST_RE = re.compile(r"^(\*\.)?([a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}$")
+# QA-50: a '*.' wildcard must keep a registrable label beyond the public suffix, or it watches a whole registry like
+# '*.com'. Built-in approximation of the multi-label public suffixes (no Public Suffix List download): a generic
+# second-level label under a two-letter country TLD (co.uk, com.au, ne.jp, org.br, ...) plus a few shared hosting suffixes.
+PUBLIC_SLDS = frozenset({"ac", "biz", "co", "com", "edu", "gen", "go", "gob", "gouv", "gov", "govt", "gv", "ind", "info",
+                         "int", "ltd", "me", "mil", "ne", "net", "nhs", "nic", "nom", "or", "org", "plc", "sch"})
+PUBLIC_SUFFIXES = frozenset({"github.io", "githubusercontent.com", "blogspot.com", "appspot.com", "herokuapp.com",
+                             "azurewebsites.net", "cloudfront.net", "firebaseapp.com", "netlify.app", "vercel.app",
+                             "pages.dev", "workers.dev", "web.app"})
 CLEANUP_TARGET = {"scope": "history"}
 NAME_RE = re.compile(r"^[^\\/:*?\"<>|]{1,260}$")
+
+
+def _public_suffix(rest):
+    """True when ``rest`` (a host without its '*.' prefix) is a single label or a known multi-label public suffix."""
+    labels = rest.split(".")
+    if len(labels) < 2 or rest in PUBLIC_SUFFIXES:
+        return True
+    return len(labels) == 2 and labels[0] in PUBLIC_SLDS and len(labels[1]) == 2 and labels[1].isalpha()
 
 
 class HistoryService:
@@ -65,9 +81,10 @@ class HistoryService:
                 err = "must be an IP address"
         elif kind == "host":
             v = v.lower().rstrip(".")
-            # a '*.' wildcard must leave at least two labels (e.g. '*.example.com'): '*.com' would watch a whole TLD
-            ok = HOST_RE.match(v) and v.count(".") >= (2 if v.startswith("*.") else 1)
-            err = None if ok else "must be a host name; only a leading '*.' wildcard followed by at least two labels is allowed"
+            # a '*.' wildcard must leave a registrable name: '*.com', '*.co.uk' would watch a whole registry (QA-30/50)
+            ok = HOST_RE.match(v) and (not _public_suffix(v[2:]) if v.startswith("*.") else v.count(".") >= 1)
+            err = None if ok else ("must be a host name; only a leading '*.' wildcard followed by a registrable name "
+                                   "(not a public suffix such as 'com' or 'co.uk') is allowed")
         elif kind == "port":
             err = None if v.isdigit() and 0 < int(v) < 65536 else "must be a port number 1-65535"
             v = str(int(v)) if not err else v

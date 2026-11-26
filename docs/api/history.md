@@ -295,7 +295,12 @@ Each export is logged in `hist_export` (sha256, size, raw flag, approval id) and
 ```
 
 Watchlist values are exact (normalized: lower-case, `ipaddress` canonical form, absolute path key); only `host`
-accepts a leading `*.`, followed by at least two labels (`*.example.test`; `*.com` → 422). A hit is recorded once per
+accepts a leading `*.`, followed by a registrable name beyond the public suffix (`*.example.test`, `*.example.co.uk`;
+`*.com`, `*.co.uk`, `*.com.au`, `*.github.io` → 422). Public suffixes are a built-in approximation, not the Public Suffix
+List (no download): any single label, a generic second-level label (`co`, `com`, `net`, `org`, `gov`, `ac`, `edu`, `ne`,
+`or`, ... — `PUBLIC_SLDS` in `history/service.py`) under a two-letter country TLD, and a few shared-hosting suffixes
+(`PUBLIC_SUFFIXES`). Rarer registry suffixes (e.g. `*.pvt.k12.ma.us`, `*.kyoto.jp`) are not recognised and are accepted;
+watchlists only notify, they never allowlist or re-grade. A hit is recorded once per
 (watchlist, subject); new entries are matched retroactively against
 the last 30 days of recorded observations (`retroactive: true`). Poll `GET /watchlists/hits?after=<next_after>` for
 local notifications. Kinds match: `sha256`/`path`/`name`/`signer` → processes and scan items (hash/path/signer only
