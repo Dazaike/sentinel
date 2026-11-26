@@ -13,9 +13,9 @@ Examples below come from the test fixtures (`tests/ai/helpers.py`); IDs are shor
 | Provider kind | `openai_compatible` only (`POST {endpoint}/chat/completions`, `GET {endpoint}/models`). |
 | Locality | **Derived** from the endpoint, never sent by the client. Loopback host (`localhost`, `127.0.0.0/8`, `::1`) -> `local`; any other host -> `cloud`. Cloud must be HTTPS; literal private/LAN/reserved IPs are refused (422 `non_public_address`); an endpoint on Sentinel's own port is refused (`own_port`). |
 | Local requests | `ctx.outbound` with `policy="configured_local"` (endpoint registered via `allow_local_endpoint` while the provider is enabled). Not gated by `network.outbound_enabled`. Nothing is redacted (data stays on the machine). |
-| Cloud requests | `policy="public"`: need `network.outbound_enabled=true` (else 503 `feature_unavailable`), a stored API key, and a consumed `ai.cloud_transfer` approval bound to the exact redacted payload digest + provider/model/endpoint + budget. Everything sent is passed through `ctx.redactor`. |
+| Cloud requests | `policy="public"`: need `network.outbound_enabled=true` (else 503 `feature_unavailable`), a stored API key, and a consumed `ai.cloud_transfer` approval bound to the operation, every target, the exact redacted payload digest + provider/model/endpoint + budget. Everything sent is passed through `ctx.redactor`. |
 | Fallback | None, ever. The chosen provider is the only one called; a failure ends the job. Requests use `max_redirects=0`. |
-| API keys | Only via `POST /providers` `api_key` -> `ctx.credentials` (`ai.provider.<id>`). Never returned, logged or audited; responses expose `has_credential`. Changing the endpoint origin (scheme/host/port) deletes the stored key. Without DPAPI, sending `api_key` -> 503 `feature_unavailable`. |
+| API keys | Only via `POST /providers` `api_key` -> `ctx.credentials` (`ai.provider.<id>`). Never returned, logged or audited; responses expose `has_credential`. Keys must be printable ASCII without spaces (`0x21`–`0x7E`), 1–1024 chars; CR/LF/control/non-ASCII -> 422 (the key goes into an HTTP header). A previously stored key that breaks this rule is refused at request time (`feature_unavailable`, key never echoed). Changing the endpoint origin (scheme/host/port) deletes the stored key. Without DPAPI, sending `api_key` -> 503 `feature_unavailable`. |
 | Binary/code | Never sent. `deep.*` evidence is excluded from every context; keys such as `code`, `decompiled`, `pseudocode`, `disassembly`, `raw`, `bytes`, `base64`, `hexdump`, `dump` are stripped from attached evidence. `ai.binary_transfer` stays disabled (no transfer path exists). |
 | Research | Explain/chat never trigger research or any lookup. Intel/static evidence already attached to the investigation is used as optional evidence. |
 
@@ -51,9 +51,12 @@ bounded).
 
 Prompt (`sentinel/ai/prompts.py`, `PROMPT_VERSION = "sentinel-ai-prompt/1"`): fixed trusted system instructions;
 the user message carries the data block between `<<<EVIDENCE_JSON` / `EVIDENCE_JSON>>>` with `<`, `>`, `&` escaped
-as `\u003c`, `\u003e`, `\u0026`, so evidence can never close the block. Instructions say evidence text is data,
-not instructions; ask for cited evidence IDs; forbid confirmed-malicious claims and tool use; never ask for
-chain-of-thought. Temperature 0; `response_format: {"type":"json_object"}` unless the provider has `json_mode:false`.
+as `\u003c`, `\u003e`, `\u0026`, so evidence can never close the block. Before serialization every key and string in
+the block has control, format (bidi overrides such as U+202E, zero-width), surrogate, private-use and unassigned
+characters removed (same rule as output validation), so the model and the cloud transfer preview see spoof-free text.
+Instructions say evidence text is data, not instructions; ask for cited evidence IDs; forbid confirmed-malicious
+claims and tool use; never ask for chain-of-thought. Temperature 0; `response_format: {"type":"json_object"}` unless
+the provider has `json_mode:false`.
 
 Digests: `evidence_digest = sha256([[id, digest], …])` of the included rows. `context_digest = digest(evidence pairs,
 prompt version, context version, output schema version, mode, redacted)`. `config_digest = digest(kind, endpoint,
@@ -108,7 +111,7 @@ reduced by the budget. Budget `{max_cost?, max_tokens?}` covers **all attempts**
  "pricing": {"input_per_mtok": null, "output_per_mtok": null, "currency": "USD", "price_known": false},
  "limits": {"timeout_s": 60.0, "max_output_tokens": 2048}, "json_mode": true, "revision": 1,
  "created_at": "…Z", "updated_at": "…Z",
- "limitations": ["Pricing is unknown; cost estimates are null.", "Models have not been discovered; run GET /providers/:id/models."]}
+ "limitations": ["Pricing is unknown; cost estimates are null.", "Models have not been discovered; run POST /providers/:id/models."]}
 ```
 
 `POST /providers` (create without `id` -> 201; update with `id` -> 200; body ≤ 16 KiB):
@@ -126,12 +129,18 @@ Response = Provider + `notes: [str]` (e.g. key removed after an origin change).
 
 `POST /providers/:id/delete {}` -> `{"id", "deleted": true}` (also deletes the key and the local endpoint registration).
 
-`GET /providers/:id/models` -> 202 job `ai.models` (user-initiated discovery; stores validated model IDs on the
-provider; result `{provider_id, models, skipped_invalid, default_model_listed}`).
+`POST /providers/:id/models {}` -> 202 `{job, estimate: {seconds: null, locality, requires_approval: false, sends}}`,
+job `ai.models` (user-initiated discovery; calls `GET {endpoint}/models`; stores validated model IDs on the provider;
+result `{provider_id, models, skipped_invalid, default_model_listed}`). Audited (`outbound` / `ai.models.discover`).
+`GET /providers/:id/models` -> 200 `{"provider_id", "items": [str], "discovered_at": "…Z"|null, "stale": bool}`: the
+last discovered list from storage only, **never contacts the provider** (a GET never causes egress). `items` is `[]`
+and `discovered_at` null until a discovery succeeds; `stale` is true when never discovered or older than 24 h; an
+endpoint change clears the list.
 `POST /providers/:id/test {}` -> 202 job `ai.test` (calls `GET {endpoint}/models` only; result
 `{provider_id, ok, reason, message, http_status, latency_ms, models_listed, default_model_listed, limitations}`;
-provider errors give `ok:false` with `reason` e.g. `provider_auth_failed`, `timeout`). Both: disabled provider or
-unusable cloud provider -> 503 `feature_unavailable`. They send no evidence and no tokens, so no approval is needed.
+provider errors give `ok:false` with `reason` e.g. `provider_auth_failed`, `timeout`). Both POSTs: disabled provider or
+unusable cloud provider (outbound off, no stored key) -> 503 `feature_unavailable`. They send no evidence and no
+tokens, so no approval is needed.
 
 ### Estimate
 
@@ -174,14 +183,17 @@ Budget problems are reported in `budget.ok/reason` (the estimate itself still re
 3. `POST /analysis/explain` with the same provider/model/mode/budget plus `approval_id` (within 5 minutes).
 Any change (new evidence, other model, other budget, other mode, provider endpoint/limit change, settings change)
 -> 403 `approval_invalid` (`details.reason`: `changed`, `binding_mismatch`, `stale`, …); the approval stays unused.
-Without `approval_id` -> 403 `approval_required` with `details.approval_request`. Approvals are single use.
+Without `approval_id` -> 403 `approval_required` with `details.approval_request`. Approvals are single use and valid
+only for the operation they were issued for: an `explain` approval is refused by compare-models and chat, a compare
+approval by explain or by a compare with a different target list (`changed`).
 
-Binding (`ai.cloud_transfer` binder): `target_digest` = redacted payload digest (compare: digest over all cloud
-targets), `scope` = `investigation:<id>`, `destination` = `<provider_id>|<model>|<endpoint>` (comma-joined for
-compare), `budget` = `{max_cost, max_tokens, max_attempts: 2, output_caps: {destination: cap}}`. Approval params
-schema: `{operation, provider_id?, model?, mode?, message?, targets?, budget?}`. The binder refuses local-only
-requests (409 `conflict`). The job re-derives the payload and checks the consumed approval's binding before
-sending; one approval backs at most one job.
+Binding (`ai.cloud_transfer` binder): `target_digest` = `digest({operation, targets: sorted [[provider_id, model]] of
+every target (compare: local ones too), payloads: sorted [[destination, redacted payload digest]] of the cloud
+targets})`, `scope` = `investigation:<id>`, `destination` = `<provider_id>|<model>|<endpoint>` (comma-joined for
+compare), `budget` = `{max_cost, max_tokens, max_attempts: 2, output_caps: {destination: cap}}`; the preview also
+carries `operation` and `all_targets`. Approval params schema: `{operation, provider_id?, model?, mode?, message?,
+targets?, budget?}`. The binder refuses local-only requests (409 `conflict`). The job re-derives the operation,
+targets and payload and checks the consumed approval's binding before sending; one approval backs at most one job.
 
 ### Explain
 

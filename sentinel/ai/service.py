@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from sentinel.foundation.errors import ApiError, FeatureUnavailable, NotFound, ValidationFailed
 from sentinel.foundation.jobs import JobBlocked, JobType
 from sentinel.foundation.policy import Binding
-from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, new_id
+from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, new_id, parse_iso
 
 from . import estimate as est
 from . import prompts, schemas
@@ -32,6 +32,7 @@ CHAT_OUTPUT_CAP = 800
 CHAT_HISTORY_TURNS = 6
 MAX_FIELDS_SENT = 400
 MAX_PREVIEW_CHARS = 200_000
+MODELS_STALE_S = 24 * 3600
 INTERPRETATION_LIMITATION = ("Model interpretation: a second opinion only. Deterministic rule severity is unchanged and "
                              "remains authoritative.")
 
@@ -258,17 +259,23 @@ class AIService:
                 "params": self.canonical_params(plan.operation, plan.provider["id"], plan.model, plan.mode, plan.budget, plan.message),
                 "confirm": True}
 
-    # -- approvals binder (ai.cloud_transfer): binds redacted payload digest + provider/model/endpoint + budget caps
+    # -- approvals binder (ai.cloud_transfer): binds operation + every target + redacted payload digests +
+    #    provider/model/endpoint + budget caps, so an approval confirmed for one operation cannot back another
 
-    def _binding(self, plans, scope, budget):
-        if len(plans) == 1:
-            target_digest = plans[0].payload_digest
-        else:
-            target_digest = digest(sorted([p.destination, p.payload_digest] for p in plans))
+    @staticmethod
+    def _targets(plans):
+        return [{"provider_id": p.provider["id"], "model": p.model} for p in plans]
+
+    def _binding(self, operation, targets, plans, scope, budget):
+        target_digest = digest({"operation": operation,
+                                "targets": sorted([t["provider_id"], t["model"]] for t in targets),
+                                "payloads": sorted([p.destination, p.payload_digest] for p in plans)})
         return Binding(target_digest=target_digest, scope=scope, destination=",".join(sorted(p.destination for p in plans)),
                        budget={**budget, "max_attempts": est.MAX_ATTEMPTS,
                                "output_caps": {p.destination: p.output_cap for p in plans}},
-                       preview={"targets": [{"provider_id": p.provider["id"], "provider_name": p.provider["name"],
+                       preview={"operation": operation,
+                                "all_targets": sorted(targets, key=lambda t: (t["provider_id"], t["model"])),
+                                "targets": [{"provider_id": p.provider["id"], "provider_name": p.provider["name"],
                                              "endpoint_host": urlsplit(p.provider["endpoint"]).hostname, "model": p.model,
                                              "input_tokens": p.input_tokens, "output_cap": p.output_cap,
                                              "cost_cap": est.cost(p.provider, p.input_tokens, p.output_cap),
@@ -287,7 +294,7 @@ class AIService:
             targets = params.get("targets") or []
         else:
             targets = [{"provider_id": params.get("provider_id"), "model": params.get("model")}]
-        plans = []
+        plans, resolved = [], []
         if op == "chat" and not params.get("message"):
             raise ValidationFailed("chat approvals need the exact message", [{"path": "$.params.message", "code": "required", "message": "is required"}])
         if history_ids is None and op == "chat":
@@ -296,6 +303,7 @@ class AIService:
             if not t.get("provider_id"):
                 raise ValidationFailed("provider_id is required", [{"path": "$.params.provider_id", "code": "required", "message": "is required"}])
             p, model = self.provider_for_use(t["provider_id"], t.get("model"))
+            resolved.append({"provider_id": p["id"], "model": model})
             if p["locality"] != "cloud":
                 continue
             plan = self.plan("chat" if op == "chat" else "explain", inv_id, p, model, mode, budget,
@@ -305,11 +313,11 @@ class AIService:
             plans.append(plan)
         if not plans:
             raise ApiError("conflict", "local providers need no approval; nothing would leave this machine")
-        return inv_id, budget, plans
+        return inv_id, budget, op, resolved, plans
 
     def bind_cloud(self, ctx, target, params):
-        inv_id, budget, plans = self.cloud_plans(target, params)
-        return self._binding(plans, f"investigation:{inv_id}", budget)
+        inv_id, budget, op, targets, plans = self.cloud_plans(target, params)
+        return self._binding(op, targets, plans, f"investigation:{inv_id}", budget)
 
     def consume_cloud_approval(self, approval_id, inv_id, params, *, request_id):
         if not approval_id:
@@ -319,15 +327,16 @@ class AIService:
         self.ctx.approvals.consume(approval_id, action=ACTION_CLOUD, target={"investigation_id": inv_id}, params=params,
                                    request_id=request_id)
 
-    def verify_cloud_approval(self, job, approval_id, inv_id, plans, budget):
-        """Job-side check (no consumption): the consumed approval must bind exactly what is about to be sent."""
+    def verify_cloud_approval(self, job, approval_id, inv_id, operation, targets, plans, budget):
+        """Job-side check (no consumption): the consumed approval must bind exactly the operation, targets and payload
+        about to be sent."""
         if not approval_id:
             raise JobBlocked("approval_required", "cloud transfer without an approval")
         try:
             a = self.ctx.approvals.get(approval_id)
         except NotFound:
             raise JobBlocked("approval_invalid", "approval not found") from None
-        expected = self._binding(plans, f"investigation:{inv_id}", budget)
+        expected = self._binding(operation, targets, plans, f"investigation:{inv_id}", budget)
         b = a["binding"]
         if (a["action"] != ACTION_CLOUD or a["status"] != "consumed" or b.get("target_digest") != expected.target_digest
                 or b.get("destination") != expected.destination or b.get("budget") != expected.budget
@@ -639,7 +648,8 @@ class AIService:
             return {"analysis_id": an["id"], "cached": True}
         if plan.locality == "cloud":
             self.check_reachable(plan.provider)
-            self.verify_cloud_approval(job, params.get("approval_id"), plan.investigation_id, [plan], plan.budget)
+            self.verify_cloud_approval(job, params.get("approval_id"), plan.investigation_id, "explain", self._targets([plan]),
+                                       [plan], plan.budget)
         an = self.run_analysis(job, plan, "ai.explain", approval_id=params.get("approval_id"))
         if an["status"] == "partial":
             job.mark_partial("analysis result is partial")
@@ -653,7 +663,8 @@ class AIService:
             plan = self._job_plan(params, "chat", params["provider_id"], params.get("model"))
             if plan.locality == "cloud":
                 self.check_reachable(plan.provider)
-                self.verify_cloud_approval(job, params.get("approval_id"), plan.investigation_id, [plan], plan.budget)
+                self.verify_cloud_approval(job, params.get("approval_id"), plan.investigation_id, "chat", self._targets([plan]),
+                                           [plan], plan.budget)
             an = self.run_analysis(job, plan, "ai.chat", approval_id=params.get("approval_id"))
         except Exception as e:  # noqa: BLE001 - record the failure on the message, then let the job manager classify it
             code = getattr(e, "code", None) or {"JobCancelled": "cancelled", "JobTimeout": "timeout"}.get(type(e).__name__, "internal")
@@ -684,7 +695,7 @@ class AIService:
         if cloud:
             for pl in cloud:
                 self.check_reachable(pl.provider)
-            self.verify_cloud_approval(job, params.get("approval_id"), inv_id, cloud, budget)
+            self.verify_cloud_approval(job, params.get("approval_id"), inv_id, "compare", self._targets(plans), cloud, budget)
         results, failed = [], []
         for i, pl in enumerate(plans):
             job.progress(i / len(plans))
@@ -741,6 +752,13 @@ class AIService:
         if failed:
             job.mark_partial(f"{len(failed)} model(s) failed")
         return {"comparison_id": an["id"], **summary}
+
+    def stored_models(self, provider_id):
+        """Last discovered model list from storage only (never contacts the provider)."""
+        p = self.providers.get(provider_id)
+        at = p["models_fetched_at"]
+        stale = at is None or (self.ctx.clock.now() - parse_iso(at)).total_seconds() > MODELS_STALE_S
+        return {"provider_id": p["id"], "items": p["models"] or [], "discovered_at": at, "stale": stale}
 
     def _job_models(self, job):
         p = self.providers.get(job.params["provider_id"])

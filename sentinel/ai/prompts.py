@@ -2,9 +2,12 @@
 which is sent only inside a JSON data block where every item carries its evidence ID.
 
 The data block is JSON with ``<``, ``>`` and ``&`` escaped as ``\\u003c``/``\\u003e``/``\\u0026``, so evidence text can
-never reproduce the block's end marker. Prompts never ask for chain-of-thought.
+never reproduce the block's end marker. Control, format (bidi overrides, zero-width) and other invisible characters are
+removed from every key and string in the block first. Prompts never ask for chain-of-thought.
 """
 import json
+
+from .validation import clean_text
 
 PROMPT_VERSION = "sentinel-ai-prompt/1"
 BLOCK_START = "<<<EVIDENCE_JSON"
@@ -58,8 +61,18 @@ REPAIR = ("Your previous reply was not a single valid JSON object. Reply again w
           "shape, with no other text.")
 
 
+def _neutralize(v):
+    if isinstance(v, str):
+        return clean_text(v)
+    if isinstance(v, list):
+        return [_neutralize(x) for x in v]
+    if isinstance(v, dict):
+        return {clean_text(str(k)): _neutralize(x) for k, x in v.items()}
+    return v
+
+
 def data_block(block):
-    s = json.dumps(block, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    s = json.dumps(_neutralize(block), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     s = s.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     return f"{BLOCK_START}\n{s}\n{BLOCK_END}"
 

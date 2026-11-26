@@ -1,7 +1,9 @@
 """Unit tests: output validation, estimates, context construction (unavailable fields recorded, never invented)."""
+import json
 import unittest
 
 from sentinel.ai import estimate as est
+from sentinel.ai import prompts
 from sentinel.ai.validation import clean_text, parse_model_json, validate_verdict
 from tests.ai.helpers import SHA, AIEnv, verdict
 
@@ -15,6 +17,16 @@ class ValidationTests(unittest.TestCase):
         out = validate_verdict(v, {EV}, set())
         self.assertEqual(out.status, "completed")
         self.assertEqual(out.result["summary"], "ok text")
+
+    def test_prompt_data_block_neutralizes_control_and_bidi_characters(self):
+        """QA-29: every key and string placed in the data block is stripped of control/format characters."""
+        s = prompts.data_block({"name": "evil\u202etxt.exe", "k\u200bey": ["a\x07b", {"cmd": "x\x1b[2Jy"}], "n": 3})
+        self.assertNotIn("\u202e", s)
+        self.assertNotIn("\u200b", s)
+        self.assertNotIn("\x07", s)
+        self.assertNotIn("\x1b", s)
+        data = json.loads(s.split(prompts.BLOCK_START + "\n", 1)[1].split("\n" + prompts.BLOCK_END, 1)[0])
+        self.assertEqual(data, {"name": "eviltxt.exe", "key": ["ab", {"cmd": "x[2Jy"}], "n": 3})
 
     def test_unknown_keys_dropped_and_defaults(self):
         v = verdict(EV, reasoning="step by step...", tool_calls=[{"name": "kill"}])

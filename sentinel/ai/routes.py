@@ -43,15 +43,24 @@ def register(router, ctx, svc):
         svc.check_reachable(p)
         job, _ = ctx.jobs.submit(job_type, {"provider_id": p["id"]}, timeout_s=p["timeout_s"] + 30, actor="user",
                                  request_id=req.request_id)
-        return accepted(job, {"seconds": None, "locality": p["locality"], "requires_approval": False,
-                              "sends": "GET {endpoint}/models (no evidence, no tokens)"})
+        return job, {"seconds": None, "locality": p["locality"], "requires_approval": False,
+                     "sends": "GET {endpoint}/models (no evidence, no tokens)"}
+
+    def models_discover(req):
+        """User-initiated discovery (POST: a GET never causes egress). No evidence leaves, so no approval; audited."""
+        job, estimate_ = provider_job(req, "ai.models")
+        ctx.audit.record("outbound", "ai.models.discover", actor="user", target=req.params["id"], request_id=req.request_id,
+                         details={"job_id": job["id"], "locality": estimate_["locality"]})
+        return accepted(job, estimate_)
 
     router.get("/providers", providers_list, name="ai.providers.list")
     router.post("/providers", providers_upsert, name="ai.providers.upsert", schema=schemas.PROVIDER, max_body=16 * 1024)
     router.get("/providers/:id", provider_get, name="ai.providers.get")
     router.post("/providers/:id/delete", provider_delete, name="ai.providers.delete", schema=schemas.EMPTY)
-    router.get("/providers/:id/models", lambda req: provider_job(req, "ai.models"), name="ai.providers.models")
-    router.post("/providers/:id/test", lambda req: provider_job(req, "ai.test"), name="ai.providers.test", schema=schemas.EMPTY)
+    router.get("/providers/:id/models", lambda req: svc.stored_models(req.params["id"]), name="ai.providers.models")
+    router.post("/providers/:id/models", models_discover, name="ai.providers.models.discover", schema=schemas.EMPTY)
+    router.post("/providers/:id/test", lambda req: accepted(*provider_job(req, "ai.test")), name="ai.providers.test",
+                schema=schemas.EMPTY)
 
     # -- analysis
 
