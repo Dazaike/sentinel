@@ -5,6 +5,7 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 import { Button } from "@/components/ui/button"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Cancel01Icon } from "@hugeicons/core-free-icons"
+import { displayText } from "@/lib/jsx/display"
 
 function Dialog({
   ...props
@@ -122,6 +123,7 @@ function DialogFooter({
 
 function DialogTitle({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Title>) {
   return (
@@ -129,12 +131,15 @@ function DialogTitle({
       data-slot="dialog-title"
       className={cn("font-heading text-sm font-medium", className)}
       {...props}
-    />
+    >
+      {displayText(children)}
+    </DialogPrimitive.Title>
   )
 }
 
 function DialogDescription({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Description>) {
   return (
@@ -145,7 +150,9 @@ function DialogDescription({
         className
       )}
       {...props}
-    />
+    >
+      {displayText(children)}
+    </DialogPrimitive.Description>
   )
 }
 

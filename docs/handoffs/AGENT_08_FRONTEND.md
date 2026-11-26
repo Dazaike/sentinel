@@ -6,6 +6,23 @@ merged deep, sandbox and history backends) adds their screens.
 Published interface: `docs/api/frontend.md`. §2 lists every screen with its calls; §3 the endpoint map; §5 the
 real-backend verification.
 
+## Fix round 1: QA-37 (bidi controls), after merging `main`
+
+- `ui/src/lib/jsx/{display,jsx-runtime,jsx-dev-runtime}.ts`:
+  - A JSX runtime wrapper (`jsxImportSource: "@/lib/jsx"`) passes DOM-element text and text attributes through `showControls`. Bidi controls then display as `⟨U+XXXX⟩`.
+  - Component props, `value`/`defaultValue`, `href` and `download` are never touched.
+  - Fast path: nothing is allocated unless a control is present.
+- Config, one line each (approved by the lead): `ui/vite.config.ts`, `ui/tsconfig.app.json`, `ui/tsconfig.json`.
+- Radix title, description and tooltip wrappers (`components/ui/{dialog,alert-dialog,tooltip}.tsx`) map their children with `displayText`.
+- `CopyValue` shows a "direction controls" label and copies the exact value.
+- Tests: `lib/jsx/display.test.tsx` (9). The QA test `test_finding_bidi_controls_rendered_raw_in_untrusted_text` passes without changes to the QA file.
+- CSP verdict: compatible (frontend.md §6).
+- Checks:
+  - `tsc -b`: pass.
+  - `oxlint`: 0 errors, 10 warnings, same as before.
+  - `vite build`: main chunk 383 kB; fixture markers in `dist` = 0.
+  - `bun test`: 306 pass, 0 fail across 10 files.
+
 ## Pass 2 (deep analysis, sandbox, history)
 
 - **Deep analysis** (drawer tab "Static & deep", below the static results; lazy chunk):

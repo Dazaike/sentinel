@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Icon } from "@/components/common"
+import { hasBidiControls } from "@/lib/jsx/display"
 import { describeError } from "@/lib/v1/errors"
 import { LOCALITY_LABEL } from "@/lib/v1/present"
 import { cn } from "@/lib/utils"
@@ -96,12 +97,21 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
   )
 }
 
-/** Untrusted value as selectable, copyable text. Never a link. */
+/**
+ * Untrusted value as selectable, copyable text. Never a link. Bidi controls are displayed as `⟨U+XXXX⟩` (JSX runtime,
+ * QA-37); Copy copies the exact value, which the label then says.
+ */
 export function CopyValue({ value, mono = true, className }: { value: string; mono?: boolean; className?: string }) {
+  const controls = hasBidiControls(value)
   return (
     <span className={cn("inline-flex max-w-full items-start gap-1", className)}>
       <span className={cn("min-w-0 break-all", mono && "font-mono")}>{value}</span>
-      {value && <CopyButton value={value} />}
+      {controls && (
+        <span className="shrink-0 font-sans text-[10px] text-high" title="This value contains text-direction control characters, shown here as ⟨U+…⟩. Copy copies the exact value including them.">
+          direction controls
+        </span>
+      )}
+      {value && <CopyButton value={value} label={controls ? "Copy exact value (includes the direction controls)" : undefined} />}
     </span>
   )
 }
