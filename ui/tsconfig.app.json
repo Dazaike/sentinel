@@ -15,6 +15,7 @@
     "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
+    "jsxImportSource": "@/lib/jsx",
     "paths": { "@/*": ["./src/*"] },
 
     /* Linting */

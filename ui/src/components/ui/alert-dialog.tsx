@@ -5,6 +5,7 @@ import { cn } from "cn"
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
+import { displayText } from "@/lib/jsx/display"
 
 function AlertDialog({
   ...props
@@ -117,6 +118,7 @@ function AlertDialogMedia({
 
 function AlertDialogTitle({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Title>) {
   return (
@@ -127,12 +129,15 @@ function AlertDialogTitle({
         className
       )}
       {...props}
-    />
+    >
+      {displayText(children)}
+    </AlertDialogPrimitive.Title>
   )
 }
 
 function AlertDialogDescription({
   className,
+  children,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Description>) {
   return (
@@ -143,7 +148,9 @@ function AlertDialogDescription({
         className
       )}
       {...props}
-    />
+    >
+      {displayText(children)}
+    </AlertDialogPrimitive.Description>
   )
 }
 
