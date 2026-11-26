@@ -29,6 +29,13 @@ except Exception:  # noqa: BLE001
     def apply_module(mid, result, engine): return result
     def active_flags(mid, flags, table, engine): return flags
 
+try:  # sentinel.history observation recording; legacy behaviour is unchanged if unavailable
+    from sentinel.history.hooks import record_live, record_live_error, record_module
+except Exception:  # noqa: BLE001
+    def record_live(app, procs, conns, ts): return False
+    def record_live_error(app, message): return False
+    def record_module(app, mid, result): return False
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MODDIR = os.path.join(ROOT, "modules")
 TOOLS = os.path.join(ROOT, "tools")
@@ -274,9 +281,11 @@ def live_loop():
             plist, conns = apply_live(list(procs.values()), conns, engine_for(V1))
             with LOCK:
                 LIVE.update(procs=plist, conns=conns, consent=consent, ts=now, error=None)
+            record_live(V1, plist, conns, now)
         except Exception as e:  # keep the loop alive; surface the error in the UI
             with LOCK:
                 LIVE["error"] = f"{type(e).__name__}: {e}"
+            record_live_error(V1, f"{type(e).__name__}: {e}")
         time.sleep(max(0.5, 3 - (time.time() - t0)))
 
 
@@ -619,6 +628,7 @@ def run_module(mid):
         return
     r["finished"] = datetime.now().isoformat(timespec="seconds")
     save_result(mid)
+    record_module(V1, mid, dict(r))
 
 
 def row_key(mid, row):

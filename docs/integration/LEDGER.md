@@ -140,6 +140,7 @@ History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
 - `POST /investigations/:id/export {format: md|json|html, include_raw:false, approval_id?}` → 200 file payload `{filename, media_type, content}` (raw inclusion requires `history.export_raw` approval). No scripts or external resources in HTML.
 - Watchlists `GET/POST /watchlists`, `POST /watchlists/:id/delete`, `GET /watchlists/hits`; `GET /detectors/health`; FP journal `GET/POST /fp-reviews`; `GET /storage`, `POST /storage/cleanup {approval_id}`.
 - Live observation recording: Agent 9 delivers a hook (like D8) the lead wires into `live_loop` — bounded, throttled, non-blocking (queue + worker), no network.
+- History additions accepted: `GET /baselines/:id`, `GET /baselines/:id/items`, `GET /replays/:id`. Lead applied the history `server.py` patch (`record_live`, `record_live_error`, `record_module`) and replaced the source-text patch test with `tests/integration/test_history_server_wiring.py` (one real `live_loop` iteration with a faked collector).
 
 ## 9. Worktrees
 
