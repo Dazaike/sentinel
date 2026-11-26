@@ -428,7 +428,8 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
   token/auth/key/sig/signature/password/secret/code/credential/session segment, e.g. `refresh_token`, `sessionToken`,
   `X-Amz-Signature`), well-known tokens (AKIA/ASIA, sk-, gh?_, github_pat_, glpat-, xox?-, Slack webhooks, AIza, sk_/rk_live|test_,
   whsec_, npm_, hf_, SendGrid, JWT, PEM keys), emails, SIDs, private/loopback/link-local IPv4 and IPv6 (incl. ULA `fc00::/7`,
-  `fec0::/10`, also before a sentence-ending `.`; optional). Dict keys that name secrets are replaced wholesale.
+  `fec0::/10`, also before a sentence-ending `.`; optional). Dict keys that name secrets are replaced wholesale. Redaction is
+  linear in the string length (a 64k-char adversarial string takes well under 1 s).
 - `ctx.audit.record(category, action, *, outcome="ok", actor="system", target=None, details=None, request_id=None)`;
   categories `approval, rules, outbound, job, execution, settings, artifact, credential, investigation, system`; details are redacted.
 - `ctx.settings.register(key, *, schema, default, description="", owner)`, `get(key)`, `set(key, value, *, expected_revision=None)`,

@@ -3,6 +3,7 @@
 ``Redactor.redact(obj)`` returns ``(redacted_copy, fields)`` where ``fields`` is the sorted list of JSON paths
 (``$.a.b[0]``) whose value changed. Placeholders are fixed strings so identical input gives identical output.
 """
+import functools
 import ipaddress
 import os
 import re
@@ -15,9 +16,8 @@ SECRET_KEY = re.compile(r"(?i)(?:^|[_.-])(?:pass(?:word|wd)?|pwd|secret|token|ap
 _VALUE = r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)"  # one (optionally quoted) argument value
 _ARG = r"(\"[^\"]*\"|'[^']*'|[^\s\"'/*][^\s\"']*)"  # a positional Windows argument (not a /switch or a * prompt)
 _DASH_ARG = r"(\"[^\"]*\"|'[^']*'|[^\s\"'-][^\s\"']*)"  # a value that is not the next -switch
-# Words naming a secret, matched as a whole segment of a key: segments are separated by "_", "." or "-" (flags: "_"
+# Words naming a secret, matched as a whole segment of a name: segments are separated by "_", "." or "-" (flags: "_"
 # or "-"), and a lower->upper case change ("accessToken", "-ApiKey") starts a new segment.
-_CAMEL = r"(?:[A-Za-z0-9]*(?-i:[a-z0-9])(?=(?-i:[A-Z])))?"
 _FLAG_WORD = r"(?:pass(?:word|wd|phrase)?|pwd|token|secret|api[-_]?key|apikey|key|auth|credentials?)"
 _KV_WORD = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|apikey|api[-_]?key|credentials?|accountkey|"
             r"(?:access|private|account|signing|session|client|master|encryption|storage)[-_]?key)")
@@ -25,29 +25,65 @@ _QUERY_WORD = (r"(?:token|auth|key|apikey|sig|signature|pass(?:word|wd)?|pwd|sec
                r"sessionid|sid|jwt|otp)")
 _CMD_END = r"(?=[ \t]*(?:[/\r\n\"'|&;)]|$))"  # end of a command, its next /switch or a separator (not prose)
 
-# Each pattern: group 1 kept, group 2 replaced by the placeholder, optional group 3 kept.
+
+def _segment(word, seps):
+    """``word`` (any case) as a whole segment of a name."""
+    return r"(?:^|(?<=[" + seps + r"])|(?<=[a-z0-9])(?=[A-Z]))(?i:" + word + r")(?=[" + seps + r"]|$)"
+
+
+def _fill(m):
+    return m.group(1) + PH["secret"] + (m.group(3) if m.lastindex and m.lastindex >= 3 else "")
+
+
+def _sub(pattern):
+    """Group 1 kept, group 2 replaced by the placeholder, optional group 3 kept."""
+    return functools.partial(re.compile(pattern).sub, _fill)
+
+
+def _named(name, word, value):
+    """``name`` matches a whole name (group 1) plus its separator; the ``value`` right after it is replaced when ``word``
+    finds a secret segment in the name. Matching the name once and checking it separately keeps this linear: one regex
+    with optional segments around the word backtracks quadratically (or worse) over long runs like ``a_a_a_...``."""
+    name, word, value = re.compile(name), re.compile(word), re.compile(value)
+
+    def redact(s):
+        out, pos = [], 0
+        while True:
+            m = name.search(s, pos)
+            if not m:
+                break
+            v = value.match(s, m.end()) if word.search(m.group(1)) else None
+            out.append(s[pos:m.end()])
+            if v:
+                out.append(PH["secret"])
+            pos = v.end() if v else m.end()
+        out.append(s[pos:])
+        return "".join(out)
+    return redact
+
+
+# Each entry: str -> str.
 _SECRETS = [
     # ConvertTo-SecureString "pw" -AsPlainText   ConvertTo-SecureString -AsPlainText -Force -String pw
-    re.compile(r"(?i)(\bConvertTo-SecureString(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)" + _DASH_ARG),
+    _sub(r"(?i)(\bConvertTo-SecureString(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)" + _DASH_ARG),
     # "pw" | ConvertTo-SecureString -AsPlainText
-    re.compile(r"(?i)()(\"[^\"]*\"|'[^']*')(\s*\|\s*ConvertTo-SecureString\b)"),
+    _sub(r"(?i)()(\"[^\"]*\"|'[^']*')(\s*\|\s*ConvertTo-SecureString\b)"),
     # net user bob pw /add   net use Z: \\host\share pw /user:bob
-    re.compile(r"(?i)(\bnet1?(?:\.exe)?[ \t]+user[ \t]+(?:\"[^\"]*\"|[^\s\"/]\S*)[ \t]+)" + _ARG + _CMD_END),
-    re.compile(r"(?i)(\bnet1?(?:\.exe)?[ \t]+use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?\\\\[^\s\"]+[ \t]+)" + _ARG + _CMD_END),
+    _sub(r"(?i)(\bnet1?(?:\.exe)?[ \t]+user[ \t]+(?:\"[^\"]*\"|[^\s\"/]\S*)[ \t]+)" + _ARG + _CMD_END),
+    _sub(r"(?i)(\bnet1?(?:\.exe)?[ \t]+use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?\\\\[^\s\"]+[ \t]+)" + _ARG + _CMD_END),
     # --password=x  -password x  /token:x  --passphrase=x  --client-secret x  --api-key x  /auth:x  -AccessToken x
     # (a value-less switch keeps the next -switch, /switch or (expression); "://host:" is not a /flag)
-    re.compile(r"(?i)((?<![\w:/-])(?:--?|/)(?:[A-Za-z0-9]+[-_])*" + _CAMEL + _FLAG_WORD +
-               r"(?:[-_][A-Za-z0-9]+)*(?:[=:]|\s+(?![\s(/-])))" + _VALUE),
+    _named(r"(?<![\w:/-])(?:--?|/)([A-Za-z0-9_-]+)(?:[=:]|\s+(?![\s(/-]))", _segment(_FLAG_WORD, "_-"), _VALUE),
     # password=x  token: x  aws_secret_access_key=x  "refresh_token": "x"  accessToken=x  (key/value in text)
-    re.compile(r"(?i)((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*" + _CAMEL + _KV_WORD +
-               r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s&\"',;]+)"),
-    re.compile(r"(?i)(\bbearer\s+)([^\s\"',;]{8,})"),
-    re.compile(r"(?i)(\bbasic\s+)([A-Za-z0-9+/=]{8,})"),
-    re.compile(r"(://[^/\s:@]+:)([^@\s/]+)(@)"),  # scheme://user:pass@host
+    _named(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)[\"']?\s*[=:]\s*", _segment(_KV_WORD, "_.-"),
+           r"\"[^\"]*\"|'[^']*'|[^\s&\"',;]+"),
+    _sub(r"(?i)(\bbearer\s+)([^\s\"',;]{8,})"),
+    _sub(r"(?i)(\bbasic\s+)([A-Za-z0-9+/=]{8,})"),
+    _sub(r"(://[^/\s:@]+:)([^@\s/]+)(@)"),  # scheme://user:pass@host
     # ?token=  &auth=  ?refresh_token=  ?session_token=  ?sessionToken=  ?X-Amz-Signature=  ?sig=  ?code= ...
-    re.compile(r"(?i)([?&](?:[A-Za-z0-9]+[_.-])*" + _CAMEL + _QUERY_WORD + r"(?:[_.-][A-Za-z0-9]+)*=)([^&#\s]+)"),
+    _named(r"[?&]([A-Za-z0-9_.-]+)=", _segment(_QUERY_WORD, "_.-"), r"[^&#\s]+"),
     # curl -u user:pass  --user user:pass  --proxy-user user:pass
-    re.compile(r"(?i)((?<![\w-])(?:-u|-U|--user|--proxy-user)(?:\s+|=))(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s\"':]*:[^\s\"']+)"),
+    _sub(r"(?i)((?<![\w-])(?:-u|-U|--user|--proxy-user)(?:\s+|=))(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s\"':]*:[^\s\"']+)"),
 ]
 
 
@@ -71,10 +107,6 @@ _IN_COMMAND = [
 ]
 
 
-def _fill(m):
-    return m.group(1) + PH["secret"] + (m.group(3) if m.lastindex and m.lastindex >= 3 else "")
-
-
 _BARE_SECRETS = [
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS access key ids
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/Anthropic style
@@ -89,10 +121,11 @@ _BARE_SECRETS = [
     re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
     re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"),  # Hugging Face
     re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),  # SendGrid
-    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    # (the body stops at the next BEGIN, so many unterminated headers stay linear)
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[^-]|-(?!----BEGIN ))*?-----END [A-Z ]*PRIVATE KEY-----"),
 ]
-_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SID = re.compile(r"\bS-1-5-21(?:-\d+){3,4}\b")
 _PROFILE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)(?!public\b|default\b|all users\b)([^\\/\s\"']+)")
 # Account names in arguments: /user:bob  /u:bob  --user=bob  --username bob  user=bob  login=bob
@@ -133,8 +166,8 @@ class Redactor:
         if not isinstance(s, str) or not s:
             return s, False
         out = s
-        for rx in _SECRETS:
-            out = rx.sub(_fill, out)
+        for redact in _SECRETS:
+            out = redact(out)
         for line, rx in _IN_COMMAND:
             out = line.sub(lambda m: m.group(1) + rx.sub(_fill, m.group(2)), out)
         for rx in _BARE_SECRETS:
