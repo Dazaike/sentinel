@@ -14,6 +14,18 @@ export function showControls(s: string): string {
   return s.replace(CONTROLS_G, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`)
 }
 
+const MARKERS_G = /⟨U\+(061C|200E|200F|202[A-E]|206[6-9])⟩/g
+
+/**
+ * Inverse of `showControls`, for editable fields that display untrusted text (QA-39): the field shows
+ * `showControls(value)` and maps every edit back through this, so the value kept and submitted stays exact. Only the
+ * markers `showControls` emits are mapped; a path that literally contains such marker text cannot be told apart.
+ */
+export function restoreControls(s: string): string {
+  if (!s.includes("⟨U+")) return s
+  return s.replace(MARKERS_G, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+}
+
 /** DOM attributes whose value is displayed text. Never `value`, `defaultValue`, `href` or `download`. */
 const TEXT_ATTRS = ["title", "aria-label", "aria-description", "aria-roledescription", "aria-valuetext", "alt", "placeholder"] as const
 

@@ -107,7 +107,7 @@ Validation (all → 422, nothing stored, audited as `rules.proposal.invalid` wit
 | `rule_not_exceptable` | rule marked not exceptable (message = reason) |
 | `unverified_identity` | no registered artifact re-hashing to the SHA-256 (and exact path), and no current item flagged by this rule whose file hashes to it now (and satisfies path/signer) |
 | `duplicate_exception` | an active exception for the same rule + hash exists |
-| `executable_content` | keys like `code/script/command/eval/lambda/...`, or values with script/markup/command content: any `<` or `>`, event-handler attributes (`on<name>=`), `href=`, `javascript:`/`vbscript:`/`data:text/html`, `__import__`, `eval(`, `powershell -…`, `cmd /c`, `$(`, ... |
+| `executable_content` | keys like `code/script/command/eval/lambda/...`, or values with script/markup/command content: any `<` or `>`, event-handler attributes (`on<name>=`), `href=`, `javascript:`/`vbscript:`/`data:text/html`, `__import__`, `eval(`, `powershell -…`, `cmd /c`, `$(`, ... The only `<…>` accepted are Sentinel's own redaction placeholders, exactly as written (`<user>`, `<computer>`, `<email>`, `<sid>`, `<private-ip>`, `<redacted>`), so a model rationale quoting its redacted context passes; they are blanked before the scan, so they cannot join surrounding text into markup (`<<user>b>` is still rejected) |
 | `invalid_characters` | control or bidi-override characters |
 | `too_long`, `too_large`, `too_deep`, `too_many` | rationale > 2000, path > 520, signer > 200, proposal > 16 KiB, depth > 4, > 50 evidence refs |
 | `severity_not_lower`, `invalid_severity`, `missing_severity`, `unexpected_field` | severity rules |
@@ -343,12 +343,19 @@ rules fault never costs a `live_loop` publication or a `module_detail` response.
   their owner process's identity, so a connection exception covers every connection of that executable for that rule.
 - File identity is not runtime identity: an exception for `proc.unsigned` on a hash applies to every process running
   those bytes, wherever this rule fires, until expiry or rollback.
-- Hashes are computed now (bounded cache keyed by path, size, mtime_ns; streamed SHA-256; never executes, copies or
-  uploads). `apply_live` runs on the monitoring thread, so per call it reads at most 4 MiB / 32 files inline
-  (`LIVE_INLINE_BYTES`, `LIVE_INLINE_FILES` in `hashing.py`); any other uncached file is queued (≤ 256 paths,
-  de-duplicated) for one background worker thread. Until its hash is cached the item does not match and keeps its
-  legacy flags; it matches on the first live iteration after the worker finishes (typically the next one, 3 s later).
-  Module hooks run on request threads and hash synchronously.
+- Hashes are computed now (bounded cache; streamed SHA-256; never executes, copies or uploads). A cached hash is reused
+  only while the file's size, mtime_ns, file id (`st_ino` + `st_dev`) and NTFS change time (`ChangeTime`, read through a
+  read-attributes-only handle) are unchanged, and for at most `MAX_AGE` (300 s) before a re-hash. An in-place rewrite
+  that restores the mtime still changes the change time, so the rule's flag returns on the next lookup. Remaining limit:
+  a writer that also restores the change time (`SetFileInformationByHandle`, needs write-attributes access) keeps the
+  old hash for at most `MAX_AGE` plus one background re-hash; files whose change time cannot be read (FAT/exFAT) are
+  never cached: module hooks hash them on every lookup and the live loop matches them only while they fit its inline
+  budget. `apply_live` runs on the monitoring thread, so per call it reads at most
+  4 MiB / 32 files inline (`LIVE_INLINE_BYTES`, `LIVE_INLINE_FILES` in `hashing.py`); any other uncached file is queued
+  (≤ 256 paths, de-duplicated) for one background worker thread. Until its hash is cached the item does not match and
+  keeps its legacy flags; it matches on the first live iteration after the worker finishes (typically the next one, 3 s
+  later). An aged-out entry whose identity is unchanged keeps matching while its background re-hash is queued (no flag
+  flicker). Module hooks run on request threads and hash synchronously.
 - autoruns/sigcheck rows also require the scanner-recorded hash to equal the exception hash; memory rows only have the
   image path. Rows whose `Image Path` is "File not found" cannot match.
 - Text-module findings (persistence/tasks/network/artifacts) and msert detections cannot get exceptions; legacy

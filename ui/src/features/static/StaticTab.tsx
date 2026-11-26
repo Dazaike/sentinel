@@ -10,6 +10,7 @@ import { CopyValue, DL, ErrorNotice, Field, JsonText, Loading, Muted, nativeSele
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/features/shared/layout"
 import { useAction, useV1Query } from "@/features/shared/useV1"
 import { fmtTime } from "@/lib/format"
+import { hasBidiControls, restoreControls, showControls } from "@/lib/jsx/display"
 import { getArtifact, getStatic, listCapabilities, listImports, listStrings, registerArtifact, startStatic } from "@/lib/v1/api"
 import { CAPABILITY_CATEGORIES, STRING_ENCODINGS, STRING_KINDS, type Artifact, type Evidence, type Job, type StaticResult, type StaticStatus } from "@/lib/v1/types"
 
@@ -533,12 +534,17 @@ export function StaticTab({ investigationId, evidence, onChanged }: { investigat
         }}
       >
         <Field label="File to analyze" hint="Absolute local path. Sentinel hashes it and re-checks the hash before every use." className="min-w-72 flex-1">
-          {(id) => <Input id={id} value={path} onChange={(e) => setPath(e.target.value)} className="font-mono" placeholder={"C:\\Path\\to\\file.exe"} autoComplete="off" spellCheck={false} />}
+          {(id) => <Input id={id} value={showControls(path)} onChange={(e) => setPath(restoreControls(e.target.value))} className="font-mono" placeholder={"C:\\Path\\to\\file.exe"} autoComplete="off" spellCheck={false} />}
         </Field>
         <Button type="submit" variant="outline" disabled={!path.trim() || reg.busy}>
           Register file
         </Button>
       </form>
+      {hasBidiControls(path) && (
+        <p role="note" className="text-[11px] text-high">
+          This path contains text-direction control characters, shown as ⟨U+…⟩ so the real file name is visible. The exact path, including them, is registered.
+        </p>
+      )}
       {hints.paths.length > 1 && (
         <p className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
           Other paths in this investigation:
