@@ -13,6 +13,10 @@ TARGET = {"type": "object", "required": ["provider_id"], "additionalProperties":
           "properties": {"provider_id": PROVIDER_ID, "model": MODEL}}
 TARGETS = {"type": "array", "minItems": 2, "maxItems": 4, "items": TARGET}
 PRICE = {"type": ["number", "null"], "minimum": 0, "maximum": 100000}
+# API keys go into an HTTP header: printable ASCII only (no spaces, CR/LF or other control characters), bounded length.
+# \Z, not $: the validator uses re.search and $ would accept a trailing newline.
+API_KEY_PATTERN = r"^[\x21-\x7e]+\Z"
+API_KEY_MAX = 1024
 
 PROVIDER = {
     "type": "object", "additionalProperties": False,
@@ -27,7 +31,7 @@ PROVIDER = {
                     "properties": {"input_per_mtok": PRICE, "output_per_mtok": PRICE, "currency": {"const": "USD"}}},
         "enabled": {"type": "boolean"},
         "json_mode": {"type": "boolean"},
-        "api_key": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "api_key": {"type": "string", "minLength": 1, "maxLength": API_KEY_MAX, "pattern": API_KEY_PATTERN},
         "clear_api_key": {"type": "boolean"},
     },
 }

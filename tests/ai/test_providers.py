@@ -4,6 +4,7 @@ import os
 import unittest
 
 from tests.ai.helpers import API_KEY, CLOUD, LOCAL, AIEnv
+from tests.support.fakes import ManualClock
 
 
 class ProviderConfigTests(unittest.TestCase):
@@ -58,6 +59,27 @@ class ProviderConfigTests(unittest.TestCase):
                     with open(os.path.join(env.data_dir, name), "rb") as fh:
                         self.assertNotIn(API_KEY.encode(), fh.read(), name)
 
+    def test_api_key_must_be_header_safe(self):
+        """QA-21: CR/LF, spaces, other control or non-ASCII characters and over-long keys are rejected at the boundary."""
+        with AIEnv() as env:
+            for key in ("k\r\nX-Injected: 1", "key with space", "key\n", "k\x00ey", "k\u00e9y", "x" * 1025, ""):
+                r = env.client.post("/providers", {"name": "c", "endpoint": CLOUD, "api_key": key})
+                self.assertEqual(r.status, 422, repr(key[:20]))
+                self.assertNotIn(b"Injected", r.body)
+            self.assertEqual(env.client.get("/providers").json()["page"]["total"], 0)
+            self.assertEqual(env.add_provider(endpoint=CLOUD, api_key="sk-" + "A1!~" * 255)["has_credential"], True)
+
+    def test_malformed_stored_key_never_sent_or_echoed(self):
+        """Keys stored before the header-safe rule are refused at request time without echoing them."""
+        with AIEnv() as env:
+            env.ctx.settings.set("network.outbound_enabled", True)
+            c = env.add_provider(endpoint=CLOUD, api_key=API_KEY)
+            env.ctx.credentials.set(f"ai.provider.{c['id']}", "LEAKED-key\r\nX-Injected: 1")
+            job = env.wait(env.client.post(f"/providers/{c['id']}/test", {}).json()["job"]["id"])
+            self.assertEqual(job["error"]["code"], "feature_unavailable")
+            self.assertNotIn(b"LEAKED", env.client.get(f"/jobs/{job['id']}").body)
+            self.assertEqual(env.transport.sent, [])
+
     def test_key_rejected_without_secure_storage(self):
         with AIEnv(protector=None) as env:
             r = env.client.post("/providers", {"name": "Cloud", "endpoint": CLOUD, "api_key": API_KEY})
@@ -97,21 +119,49 @@ class ProviderConfigTests(unittest.TestCase):
 
 
 class ProviderJobTests(unittest.TestCase):
-    def test_model_discovery_is_a_user_initiated_job(self):
+    def test_model_discovery_is_a_user_initiated_post_job(self):
         with AIEnv() as env:
             p = env.add_provider()
             self.assertEqual(env.transport.sent, [])  # creating a provider never contacts it
+            # QA-24: GET reads storage only and never contacts the provider
+            r = env.client.get(f"/providers/{p['id']}/models")
+            self.assertEqual(r.status, 200, r.body)
+            self.assertEqual(r.json(), {"provider_id": p["id"], "items": [], "discovered_at": None, "stale": True})
             env.transport.responses.append((200, {}, json.dumps({"object": "list", "data": [
                 {"id": "llama-test:8b"}, {"id": "bad model name!"}, {"id": "qwen/test"}]}).encode()))
-            r = env.client.get(f"/providers/{p['id']}/models")
+            r = env.client.post(f"/providers/{p['id']}/models", {})
             self.assertEqual(r.status, 202)
+            self.assertFalse(r.json()["estimate"]["requires_approval"])
             job = env.wait(r.json()["job"]["id"])
             self.assertEqual(job["state"], "completed")
+            self.assertEqual(job["type"], "ai.models")
             self.assertEqual(job["result"]["models"], ["llama-test:8b", "qwen/test"])
             self.assertEqual(job["result"]["skipped_invalid"], 1)
             self.assertEqual(env.transport.sent[0].method, "GET")
             self.assertEqual(env.transport.sent[0].target, "/v1/models")
             self.assertEqual(env.client.get(f"/providers/{p['id']}").json()["models"], ["llama-test:8b", "qwen/test"])
+            got = env.client.get(f"/providers/{p['id']}/models").json()
+            self.assertEqual((got["items"], got["stale"]), (["llama-test:8b", "qwen/test"], False))
+            self.assertIsNotNone(got["discovered_at"])
+            self.assertEqual(len(env.transport.sent), 1)
+            self.assertEqual(env.client.post(f"/providers/{p['id']}/models", {"x": 1}).status, 422)
+            audit = env.client.get("/audit?category=outbound").json()["items"]
+            self.assertTrue(any(a["action"] == "ai.models.discover" and a["target"] == p["id"] for a in audit))
+            self.assertEqual(env.client.get("/providers/aip_" + "0" * 28 + "/models").status, 404)
+
+    def test_stored_models_become_stale(self):
+        with AIEnv(clock=ManualClock()) as env:
+            p = env.add_provider()
+            env.transport.responses.append((200, {}, b'{"data":[{"id":"m1"}]}'))
+            env.wait(env.client.post(f"/providers/{p['id']}/models", {}).json()["job"]["id"])
+            self.assertFalse(env.client.get(f"/providers/{p['id']}/models").json()["stale"])
+            env.ctx.clock.advance(24 * 3600 + 1)
+            got = env.client.get(f"/providers/{p['id']}/models").json()
+            self.assertEqual((got["items"], got["stale"]), (["m1"], True))
+            # changing the endpoint clears the stored list
+            env.add_provider(expect=200, id=p["id"], endpoint="http://localhost:9999/v1")
+            self.assertEqual(env.client.get(f"/providers/{p['id']}/models").json(),
+                             {"provider_id": p["id"], "items": [], "discovered_at": None, "stale": True})
 
     def test_connection_test(self):
         with AIEnv() as env:
@@ -129,16 +179,22 @@ class ProviderJobTests(unittest.TestCase):
     def test_cloud_discovery_needs_outbound(self):
         with AIEnv() as env:
             c = env.add_provider(endpoint=CLOUD, api_key=API_KEY)
-            r = env.client.get(f"/providers/{c['id']}/models")
+            r = env.client.post(f"/providers/{c['id']}/models", {})
             self.assertEqual(r.status, 503)
             self.assertEqual(env.transport.sent, [])
             env.ctx.settings.set("network.outbound_enabled", True)
+            self.assertEqual(env.client.get(f"/providers/{c['id']}/models").status, 200)
+            self.assertEqual(env.transport.sent, [])  # a GET never egresses, even with outbound enabled and a key
             env.transport.responses.append((200, {}, b'{"data":[{"id":"cloud-model"}]}'))
-            job = env.wait(env.client.get(f"/providers/{c['id']}/models").json()["job"]["id"])
+            job = env.wait(env.client.post(f"/providers/{c['id']}/models", {}).json()["job"]["id"])
             self.assertEqual(job["state"], "completed")
             req = env.transport.sent[0]
             self.assertEqual((req.scheme, req.host, req.ip), ("https", "api.cloud.test", "93.184.216.34"))
             self.assertEqual(req.headers.get("Authorization"), f"Bearer {API_KEY}")
+            # cloud discovery without a stored key is refused before any request
+            env.add_provider(expect=200, id=c["id"], clear_api_key=True)
+            self.assertEqual(env.client.post(f"/providers/{c['id']}/models", {}).status, 503)
+            self.assertEqual(len(env.transport.sent), 1)
 
 
 if __name__ == "__main__":

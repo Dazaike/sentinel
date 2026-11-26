@@ -356,7 +356,7 @@ class CredentialLeakTests(unittest.TestCase):
         assert r.status == 202, r.body
         cls.jobs.append(_wait(env, r.json()["job"]["id"])["id"])
         cls.transport.responses.append(js({"data": [{"id": "m1"}]}))
-        r = c.get(f"/providers/{cls.provider['id']}/models")
+        r = c.post(f"/providers/{cls.provider['id']}/models", {})  # D9: discovery is a POST (lead contract change)
         assert r.status == 202, r.body
         cls.jobs.append(_wait(env, r.json()["job"]["id"])["id"])
         # intel: approved VT lookup into the investigation

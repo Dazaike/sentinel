@@ -2,6 +2,7 @@
 import json
 import unittest
 
+from sentinel.foundation.util import digest
 from tests.ai.helpers import API_KEY, AIEnv, completion, verdict
 from tests.support import fake_process
 
@@ -30,7 +31,10 @@ class CloudTests(unittest.TestCase):
             self.assertIn("$.subject.path[0].value", tp["fields_redacted"])
             self.assertNotIn("hunter2", tp["preview_text"])
             apv = env.approve(est["approval_request"])
-            self.assertEqual(apv["binding"]["target_digest"], tp["payload_digest"])
+            # QA-15: the binding covers the operation and every target, not only the payload digest
+            self.assertEqual(apv["binding"]["target_digest"], digest({
+                "operation": "explain", "targets": [[c["id"], "cloud-model"]],
+                "payloads": [[f"{c['id']}|cloud-model|{c['endpoint']}", tp["payload_digest"]]]}))
             env.transport.responses.append(completion(verdict(inv["snapshot_evidence_id"])))
             job = env.run_explain(inv["id"], c["id"], approval_id=apv["id"])
             self.assertEqual(job["state"], "completed", job)
@@ -69,7 +73,7 @@ class CloudTests(unittest.TestCase):
             c, inv = env.enable_cloud(), env.investigate()
             est = self._estimate(env, inv, c, budget={"max_tokens": 50000})
             apv = env.approve(est["approval_request"])
-            for body, reason in (({"model": "other-model", "budget": {"max_tokens": 50000}}, "binding_mismatch"),
+            for body, reason in (({"model": "other-model", "budget": {"max_tokens": 50000}}, "changed"),
                                  ({"budget": {"max_tokens": 60000}}, "binding_mismatch"),
                                  ({"budget": {"max_tokens": 50000}, "mode": "deep"}, "changed")):
                 r = env.explain(inv["id"], c["id"], expect=403, approval_id=apv["id"], **body)
@@ -121,6 +125,32 @@ class CloudTests(unittest.TestCase):
             r = env.client.post("/approvals", {"action": "ai.cloud_transfer", "target": {"investigation_id": inv["id"]},
                                                "params": {"operation": "explain", "provider_id": p["id"]}, "confirm": True})
             self.assertEqual(r.status, 409)
+
+    def test_approval_bound_to_operation_and_targets(self):
+        """QA-15: an explain approval cannot back compare-models (same cloud payload) or chat, and stays unconsumed."""
+        with self._env() as env:
+            c, p, inv = env.enable_cloud(), env.add_provider(), env.investigate()
+            apv = env.approve(self._estimate(env, inv, c)["approval_request"])
+            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "approval_id": apv["id"],
+                                                             "targets": [{"provider_id": c["id"]}, {"provider_id": p["id"]}]})
+            self.assertEqual((r.status, r.json()["error"]["details"]["reason"]), (403, "changed"), r.body)
+            r = env.client.post(f"/investigations/{inv['id']}/chat", {"message": "why?", "provider_id": c["id"],
+                                                                      "approval_id": apv["id"]})
+            self.assertEqual(r.status, 403, r.body)
+            self.assertEqual(env.client.get(f"/approvals/{apv['id']}").json()["status"], "active")
+            self.assertEqual(env.transport.sent, [])
+            # a compare approval is bound to its exact target list (a different local partner is refused)
+            p2 = env.add_provider(name="Other", endpoint="http://localhost:8081/v1", default_model="other")
+            targets = [{"provider_id": c["id"]}, {"provider_id": p["id"]}]
+            est = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "operation": "compare",
+                                                         "targets": targets}).json()["estimate"]
+            capv = env.approve(est["approval_request"])
+            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "approval_id": capv["id"],
+                                                             "targets": [{"provider_id": c["id"]}, {"provider_id": p2["id"]}]})
+            self.assertEqual((r.status, r.json()["error"]["details"]["reason"]), (403, "changed"), r.body)
+            r = env.explain(inv["id"], c["id"], expect=403, approval_id=capv["id"])
+            self.assertEqual(r["error"]["details"]["reason"], "changed")
+            self.assertEqual(env.transport.sent, [])
 
     def test_cloud_key_required(self):
         with self._env() as env:

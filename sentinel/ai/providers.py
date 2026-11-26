@@ -22,6 +22,7 @@ from sentinel.foundation.util import SCHEMA_VERSION, dumps, iso, loads, new_id
 
 KIND = "openai_compatible"
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,200}$")
+API_KEY_RE = re.compile(r"[\x21-\x7e]{1,1024}")  # same rule as schemas.PROVIDER.api_key (used with fullmatch)
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_OUTPUT_TOKENS = 2048
 MAX_CHAT_RESPONSE_BYTES = 1024 * 1024
@@ -143,7 +144,7 @@ class ProviderStore:
         if not price_known:
             lims.append("Pricing is unknown; cost estimates are null.")
         if p["models"] is None:
-            lims.append("Models have not been discovered; run GET /providers/:id/models.")
+            lims.append("Models have not been discovered; run POST /providers/:id/models.")
         return {"schema_version": SCHEMA_VERSION, "id": p["id"], "name": p["name"], "kind": p["kind"], "locality": p["locality"],
                 "endpoint": p["endpoint"], "endpoint_host": urlsplit(p["endpoint"]).hostname, "enabled": p["enabled"],
                 "has_credential": has_key, "default_model": p["default_model"], "models": p["models"],
@@ -266,6 +267,9 @@ class OpenAICompatibleAdapter:
         key = self.ctx.credentials.get(name) if self.ctx.credentials.available and self.ctx.credentials.has(name) else None
         if provider["locality"] == "cloud" and not key:
             err = FeatureUnavailable("ai.cloud", "no API key is stored for this cloud provider")
+            raise ProviderFailure("feature_unavailable", err.message, err)
+        if key and not API_KEY_RE.fullmatch(key):  # stored before the header-safe key rule; never echo it in an error
+            err = FeatureUnavailable("ai.cloud", "the stored API key contains characters that cannot be sent; store it again")
             raise ProviderFailure("feature_unavailable", err.message, err)
         if key:
             h["Authorization"] = f"Bearer {key}"
