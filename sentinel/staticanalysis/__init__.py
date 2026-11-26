@@ -109,19 +109,22 @@ def register(router, ctx):
         limit, offset = page_params(req)
         items, total, run = svc.strings(req.params["id"], limit=limit, offset=offset, q=_text_arg(req, "q"),
                                         kind=_enum_arg(req, "kind", KINDS), encoding=_enum_arg(req, "encoding", ENCODINGS))
-        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"]}
+        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"],
+                **svc.page_identity(run)}
 
     def get_imports(req):
         limit, offset = page_params(req)
         items, total, run = svc.imports(req.params["id"], limit=limit, offset=offset, q=_text_arg(req, "q"))
-        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"]}
+        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"],
+                **svc.page_identity(run)}
 
     def get_caps(req):
         limit, offset = page_params(req)
         items, total, run = svc.capabilities(req.params["id"], limit=limit, offset=offset,
                                              category=_enum_arg(req, "category", CATEGORIES),
                                              basis=_enum_arg(req, "basis", BASES))
-        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"]}
+        return {**paged(items, limit, offset, total), "static_id": run["id"], "result_id": run["result_id"],
+                **svc.page_identity(run)}
 
     def list_tools(req):
         items = svc.tools.list()

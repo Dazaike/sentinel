@@ -130,7 +130,8 @@ class SignatureObserver:
                        "another system may appear unsigned.")
         if signer and not ts and status == "valid":
             lim.append("The signature is not timestamped; it stops validating once the signing certificate expires.")
-        lim.append("Observed on the file path at a point in time; Sentinel re-verified the file's bytes after the check.")
+        lim.append("Observed on the file path at a point in time, after Sentinel re-verified the file's bytes and while it "
+                   "held the file locked against writes, deletes and renames.")
         return self._result(status, limitations=lim, raw_status=sanitize(raw, 40),
                             status_message=sanitize(doc["status_message"].replace(path, "<file>"), 300)
                             if isinstance(doc.get("status_message"), str) else None,

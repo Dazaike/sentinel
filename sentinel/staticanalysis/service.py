@@ -1,20 +1,26 @@
 """Static analysis orchestration: verified bytes -> isolated parse -> optional tools -> signature -> persisted,
 cached, paginated results and investigation evidence.
 
-Every job re-reads the artifact through ``ctx.artifacts.read_verified`` (bytes must hash to the registered SHA-256)
-and re-verifies the file after the path-based steps (tools, Authenticode), so a result can never describe bytes
-other than the registered identity. Results are cached by SHA-256 + parser version + parse-affecting settings +
-analysis level + tool versions/hashes/rule digests; signature observations are per run (they depend on the system).
+Every job re-reads the artifact through ``ctx.artifacts.read_verified`` (bytes must hash to the registered SHA-256).
+The path-based steps (tools, Authenticode) run while the registered file is pinned with a handle that denies write,
+delete and rename sharing and has been re-hashed under that pin, so a result can never describe bytes other than the
+registered identity. Results are cached by SHA-256 + parser version + parse-affecting settings + analysis level + tool
+versions/hashes/rule digests; signature observations are per run (they depend on the system).
 """
 import os
 import sqlite3
+import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from sentinel.foundation.errors import ApiError, ArtifactChanged, FeatureUnavailable, NotFound
+from sentinel.foundation.artifacts import file_id
+from sentinel.foundation.errors import ApiError, ArtifactChanged, Conflict, FeatureUnavailable, NotFound
 from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, new_id
 
 from . import capabilities as caps
 from .classify import KINDS, classify, extract_indicators
+from .filepin import PinUnsupported, open_pinned
 from .peparse import LIMITS, PARSER_VERSION
 from .runner import run_bounded
 from .signature import SignatureObserver
@@ -27,6 +33,16 @@ LEVELS = ("basic", "advanced")
 STATUSES = ("completed", "partial", "malformed", "unsupported", "failed")
 ENCODINGS = ("ascii", "utf16le", "floss_decoded", "floss_stack", "floss_tight")
 MIB = 1024 * 1024
+PENDING = "pending"  # staging status of a result whose string/import rows are still being inserted (never served)
+STORE_CHUNK_ROWS = 25  # rows per executemany call
+STORE_TX_SECONDS = 0.1  # a store transaction commits once it has run this long (QA-01)
+STRINGS_SQL = "INSERT INTO static_strings(result_id, seq, file_offset, encoding, kind, value, length) VALUES (?,?,?,?,?,?,?)"
+IMPORTS_SQL = "INSERT INTO static_imports(result_id, seq, dll, name, ordinal, delay) VALUES (?,?,?,?,?,?)"
+
+
+def stale_limitation(art_status, sha256):
+    return f"The artifact is now {art_status}; this result describes the bytes registered as {sha256}."
+
 
 SETTINGS = {
     "static.max_file_bytes": ({"type": "integer", "minimum": MIB, "maximum": 512 * MIB}, 64 * MIB,
@@ -78,6 +94,9 @@ class StaticService:
         self.signature = SignatureObserver(ctx.clock)
         self.tools = ToolManager(ctx)
         self.worker_runner = run_bounded  # test seam for the parser worker process
+        self._staging = set()  # result ids this process is still storing
+        self._staging_lock = threading.Lock()
+        self._swept = False
 
     # -- settings / cache
 
@@ -102,7 +121,7 @@ class StaticService:
         art = ctx.artifacts.get(aid)
         try:
             return self._analyze(job, art, level, iid)
-        except ArtifactChanged as e:
+        except (ArtifactChanged, Conflict) as e:
             self._fail(job, art, level, iid, e.to_dict(), exc=e)
 
     def _analyze(self, job, art, level, iid):
@@ -125,10 +144,9 @@ class StaticService:
         key = self.cache_key(sha, level, s, tools_snap)
         job.check()
         hit = self._cached(key)
+        tool_results = []
         if hit:
-            ctx.artifacts.revalidate(aid)  # streamed re-hash: the cached result must still describe these bytes
             job.log("static result reused from cache", result_id=hit["id"])
-            result_id, status = hit["id"], hit["status"]
         else:
             data = ctx.artifacts.read_verified(aid, s["static.max_file_bytes"])  # bytes hash to the registered identity
             job.stage("parse")
@@ -140,20 +158,23 @@ class StaticService:
             except WorkerError as e:
                 self._fail(job, art, level, iid, e.to_dict(), exc=e)
             del data
-            tool_results = []
-            if tools_snap:
+        # tools and Authenticode read the path: pin it (no writers, no delete/rename) and re-hash it under the pin, so
+        # they read the registered bytes; a cache hit is re-verified by the same re-hash
+        with self._pinned(art, run_lims):
+            if tools_snap and not hit:
                 job.stage("tools", progress=0.0)
                 for i, snap in enumerate(tools_snap):
                     job.check()
                     tool_results.append(self.tools.run(snap, art["path"], sha, timeout_s=s["static.tool_timeout_s"],
                                                        cancel_check=job.check))
                     job.progress((i + 1) / len(tools_snap))
-                ctx.artifacts.revalidate(aid)  # the tools read the path: make sure it still holds the same bytes
+            job.stage("signature")
+            sig = self.signature.observe(art["path"])
+            times = self._file_times(art["path"])
+        if hit:
+            result_id, status = hit["id"], hit["status"]
+        else:
             result_id, status = self._store(sha, level, key, art["format"], parsed, tool_results, wlims, s)
-        job.stage("signature")
-        sig = self.signature.observe(art["path"])
-        times = self._file_times(art["path"])
-        ctx.artifacts.revalidate(aid)  # the signature check read the path
         run_status = status
         if sig["status"] == "error" and status == "completed":
             run_status = "partial"
@@ -174,6 +195,42 @@ class StaticService:
             job.mark_partial("some static observations failed; see the result's tools/signature status")
         return {"static_id": run_id, "artifact_id": aid, "result_id": result_id, "status": run_status,
                 "cached": bool(hit), "evidence_refs": refs}
+
+    @contextmanager
+    def _pinned(self, art, run_lims):
+        """Hold the registered file with write/delete sharing denied, verify that the pinned handle is the registered
+        file and that its bytes hash to the registered SHA-256, run the body, then check the path still names the
+        pinned file. Blocks (ArtifactChanged) or fails (Conflict, the file is open for writing elsewhere) otherwise."""
+        ctx, aid, want_id = self.ctx, art["id"], art["registered_identity"]["file_id"]
+        try:
+            fd = open_pinned(art["path"])
+        except PinUnsupported:
+            fd = None
+            run_lims.append("The file could not be locked against writes on this platform; it was re-verified "
+                            "before and after the tools and the signature check only.")
+        except OSError:
+            ctx.artifacts.revalidate(aid)  # raises ArtifactChanged when the file vanished or changed
+            raise Conflict("the artifact is open for writing or deletion by another process; it cannot be pinned for "
+                           "the tools and the signature check", details={"artifact_id": aid, "reason": "artifact_in_use"}) from None
+        try:
+            if fd is not None and file_id(os.fstat(fd)) != want_id:
+                ctx.artifacts.revalidate(aid)
+                raise ArtifactChanged(aid, "file_replaced")
+            ctx.artifacts.revalidate(aid)  # re-hash under the pin: these bytes cannot change until it is released
+            yield
+            if fd is None:
+                ctx.artifacts.revalidate(aid)
+            else:
+                try:
+                    same = file_id(os.stat(art["path"])) == want_id
+                except OSError:
+                    same = False
+                if not same:  # the path was redirected (e.g. a parent directory renamed) while pinned
+                    ctx.artifacts.revalidate(aid)
+                    raise ArtifactChanged(aid, "file_replaced")
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def _fail(self, job, art, level, iid, err, exc=None):
         run_id = self._record_run(art, level, None, "failed", False, None, [], err, [], iid, job.job_id)
@@ -245,26 +302,70 @@ class StaticService:
         }
         rid, now = new_id("sres"), iso(ctx.clock.now())
         cacheable = status != "partial"
-        with ctx.db.transaction() as conn:
-            if cacheable:
-                existing = conn.execute("SELECT id, status FROM static_results WHERE cache_key = ?", (key,)).fetchone()
-                if existing:
-                    return existing[0], existing[1]
-            try:
-                conn.execute("INSERT INTO static_results(id, schema_version, sha256, level, cache_key, parser_version, format,"
-                             " status, summary, capabilities, error, limitations, strings_count, imports_count, created_at)"
-                             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                             (rid, SCHEMA_VERSION, sha, level, key if cacheable else None, PARSER_VERSION, fmt, status,
-                              dumps(summary), dumps(cap_items), dumps(error) if error else None, dumps(limitations),
-                              len(rows), len(imports), now))
-            except sqlite3.IntegrityError:
-                row = conn.execute("SELECT id, status FROM static_results WHERE cache_key = ?", (key,)).fetchone()
-                return row[0], row[1]
-            conn.executemany("INSERT INTO static_strings(result_id, seq, file_offset, encoding, kind, value, length)"
-                             " VALUES (?,?,?,?,?,?,?)", ((rid, i, *r) for i, r in enumerate(rows)))
-            conn.executemany("INSERT INTO static_imports(result_id, seq, dll, name, ordinal, delay) VALUES (?,?,?,?,?,?)",
-                             ((rid, i, d, n, o, int(dl)) for i, (d, n, o, dl) in enumerate(imports)))
+        if cacheable:
+            existing = self._cached(key)
+            if existing:
+                return existing["id"], existing["status"]
+        # CPU work (row tuples, JSON) happens here, outside any write transaction (QA-01)
+        result_row = (rid, SCHEMA_VERSION, sha, level, PARSER_VERSION, fmt, PENDING, dumps(summary), dumps(cap_items),
+                      dumps(error) if error else None, dumps(limitations), len(rows), len(imports), now)
+        string_rows = [(rid, i, *r) for i, r in enumerate(rows)]
+        import_rows = [(rid, i, d, n, o, int(dl)) for i, (d, n, o, dl) in enumerate(imports)]
+        self._sweep_staging()
+        with self._staging_lock:
+            self._staging.add(rid)
+        try:
+            ctx.db.execute("INSERT INTO static_results(id, schema_version, sha256, level, cache_key, parser_version, format,"
+                           " status, summary, capabilities, error, limitations, strings_count, imports_count, created_at)"
+                           " VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)", result_row)
+            self._insert_batched(STRINGS_SQL, string_rows)
+            self._insert_batched(IMPORTS_SQL, import_rows)
+            with ctx.db.transaction() as conn:  # the flip: the complete result becomes visible and cacheable at once
+                try:
+                    conn.execute("UPDATE static_results SET status = ?, cache_key = ? WHERE id = ?",
+                                 (status, key if cacheable else None, rid))
+                except sqlite3.IntegrityError:  # a concurrent job stored the same cache key first: use its result
+                    row = conn.execute("SELECT id, status FROM static_results WHERE cache_key = ?", (key,)).fetchone()
+                    conn.execute("DELETE FROM static_results WHERE id = ?", (rid,))
+                    return row[0], row[1]
+        except BaseException:
+            self._discard(rid)
+            raise
+        finally:
+            with self._staging_lock:
+                self._staging.discard(rid)
         return rid, status
+
+    def _insert_batched(self, sql, rows):
+        """Insert ``rows`` in short write transactions. sqlite3 releases the GIL around every row, so under GIL
+        contention a row can cost a thread switch interval; committing every ``STORE_TX_SECONDS`` keeps the database
+        write lock far below busy_timeout whatever else runs. The rows stay invisible until the caller's flip."""
+        i, n = 0, len(rows)
+        while i < n:
+            with self.ctx.db.transaction() as conn:
+                t0 = time.monotonic()
+                while True:  # at least one chunk per transaction
+                    conn.executemany(sql, rows[i:i + STORE_CHUNK_ROWS])
+                    i += STORE_CHUNK_ROWS
+                    if i >= n or time.monotonic() - t0 >= STORE_TX_SECONDS:
+                        break
+
+    def _discard(self, rid):
+        try:
+            self.ctx.db.execute("DELETE FROM static_results WHERE id = ? AND status = ?", (rid, PENDING))  # rows cascade
+        except sqlite3.Error:
+            pass  # left 'pending' (never served); the next process's first store sweeps it
+
+    def _sweep_staging(self):
+        """Once per process: delete results left 'pending' by a process that stopped while storing them."""
+        with self._staging_lock:
+            if self._swept:
+                return
+            self._swept = True
+            stale = [r["id"] for r in self.ctx.db.query("SELECT id FROM static_results WHERE status = ?", (PENDING,))
+                     if r["id"] not in self._staging]
+        for rid in stale:
+            self._discard(rid)
 
     def _file_times(self, path):
         """Filesystem timestamps of the registered copy and a low-confidence installation-time estimate."""
@@ -357,7 +458,7 @@ class StaticService:
         summary = loads(res["summary"]) if res else {}
         limitations = (loads(res["limitations"], []) if res else []) + loads(run["limitations"], [])
         if art["status"] != "valid" or art["sha256"] != run["sha256"]:
-            limitations.insert(0, f"The artifact is now {art['status']}; this result describes the bytes registered as {run['sha256']}.")
+            limitations.insert(0, stale_limitation(art["status"], run["sha256"]))
         sig = loads(run["signature"]) or {"status": "error", "signer": None, "observed_at": None,
                                           "limitations": ["The signature was not checked because the analysis did not complete. "
                                                           "Status is unknown, not clean."]}
@@ -383,6 +484,14 @@ class StaticService:
 
     def latest(self, aid):
         return self._compose(self._latest(aid))
+
+    def page_identity(self, run):
+        """``{sha256, artifact_status, limitations}`` for a strings/imports/capabilities page, matching ``latest``: when
+        the artifact changed since the run, the page says the data describes the previously registered bytes."""
+        art = self.ctx.artifacts.get(run["artifact_id"])
+        stale = art["status"] != "valid" or art["sha256"] != run["sha256"]
+        return {"sha256": run["sha256"], "artifact_status": art["status"],
+                "limitations": [stale_limitation(art["status"], run["sha256"])] if stale else []}
 
     def strings(self, aid, *, limit, offset, q=None, kind=None, encoding=None):
         run = self._latest(aid, with_result=True)

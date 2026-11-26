@@ -131,7 +131,8 @@ def register(router, ctx):
         items, total, d = dec.functions(req.params["id"], limit=limit, offset=offset, q=_text_arg(req, "q"),
                                         capability=cap or None)
         return {**paged(items, limit, offset, total), "decompilation_id": d["id"], "status": d["status"],
-                "tool": {"id": d["tool"], "version": d["tool_version"]}, "truncated": bool(d["truncated"])}
+                "tool": {"id": d["tool"], "version": d["tool_version"]}, "truncated": bool(d["truncated"]),
+                **dec.artifact_identity(d)}
 
     def get_function(req):
         return dec.function(req.params["id"], req.params["function_id"])

@@ -107,7 +107,7 @@ the previously registered bytes.
                "limitations": ["A valid signature identifies who signed the file; it is not evidence that the file is safe.",
                                "Revocation and chain checks depend on Windows trust settings and on network or cached revocation data; offline checks can report a signature as unverified or rely on stale revocation lists.",
                                "No embedded signature and no matching catalog signature on this system were found.",
-                               "Observed on the file path at a point in time; Sentinel re-verified the file's bytes after the check."]},
+                               "Observed on the file path at a point in time, after Sentinel re-verified the file's bytes and while it held the file locked against writes, deletes and renames."]},
  "file_times": {"modified": "2026-11-25T23:40:00.601Z", "created": "2026-11-25T23:40:00.601Z",
                 "install_time_estimate": {"value": "2026-11-25T23:40:00.601Z", "confidence": "low",
                                           "basis": "creation time of this file on the local NTFS volume",
@@ -164,9 +164,15 @@ Query: `q` (case-insensitive substring, ≤ 200 chars, literal — no wildcards)
 with `\xNN`/`\uNNNN` for control/bidi characters). `offset` is the file offset (`null` for FLOSS-recovered strings);
 `length` is the full run length, `truncated` is true when `value` was cut at 1024 characters.
 
+Every strings/imports/capabilities page also carries `sha256` (the bytes the run analysed), `artifact_status` (the
+artifact's current status) and `limitations`: empty while the artifact is `valid`; once it is `changed`/`missing` the
+first limitation is "The artifact is now <status>; this result describes the bytes registered as <sha256>.", exactly as
+in `GET /artifacts/:id/static` (§1.2). The data is still served (it describes the registered bytes), never as current.
+
 ```json
 {"items": [{"offset": 2601, "encoding": "ascii", "kind": "url", "value": "http://malware.example.invalid/payload.exe", "length": 42, "truncated": false}],
- "page": {"limit": 3, "offset": 0, "total": 1}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf"}
+ "page": {"limit": 3, "offset": 0, "total": 1}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf",
+ "sha256": "9f2c…", "artifact_status": "valid", "limitations": []}
 ```
 
 ### 1.4 `GET /artifacts/:id/imports`
@@ -177,7 +183,8 @@ with `\xNN`/`\uNNNN` for control/bidi characters). `offset` is the file offset (
 {"items": [{"dll": "KERNEL32.dll", "name": "GetModuleHandleW", "ordinal": null, "delay_load": false},
            {"dll": "WS2_32.dll", "name": null, "ordinal": 23, "delay_load": false},
            {"dll": "SHELL32.dll", "name": "ShellExecuteW", "ordinal": null, "delay_load": true}],
- "page": {"limit": 3, "offset": 0, "total": 22}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf"}
+ "page": {"limit": 3, "offset": 0, "total": 22}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf",
+ "sha256": "9f2c…", "artifact_status": "valid", "limitations": []}
 ```
 
 ### 1.5 `GET /artifacts/:id/capabilities`
@@ -200,7 +207,8 @@ same rule/basis/source.
             "description": "…", "source": "sentinel.static"},
            {"id": "cap_…", "category": "privilege", "name": "Privilege and security-sensitive operations", "basis": "referenced", "confidence": "low",
             "evidence": [{"type": "string", "value": "SeDebugPrivilege"}], "description": "…", "source": "sentinel.static"}],
- "page": {"limit": 3, "offset": 0, "total": 11}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf"}
+ "page": {"limit": 3, "offset": 0, "total": 11}, "static_id": "sta_01a215149750a8f1", "result_id": "sres_01a21514974fcfbf",
+ "sha256": "9f2c…", "artifact_status": "valid", "limitations": []}
 ```
 
 ### 1.6 Tools
@@ -253,7 +261,8 @@ No strings list, no file paths and no raw bytes are put in evidence. A failed ru
 
 `svc = ctx.services["staticanalysis"]` (`StaticService`):
 - `svc.latest(artifact_id) -> dict` (§1.2), `svc.strings(aid, limit=, offset=, q=, kind=, encoding=) -> (items, total, run)`,
-  `svc.imports(aid, limit=, offset=, q=)`, `svc.capabilities(aid, limit=, offset=, category=, basis=)`.
+  `svc.imports(aid, limit=, offset=, q=)`, `svc.capabilities(aid, limit=, offset=, category=, basis=)`,
+  `svc.page_identity(run) -> {sha256, artifact_status, limitations}` (the identity fields of those pages, §1.3).
 - `svc.tools` (`ToolManager`): `list()`, `item(id)`, `configure(id, path, rules_dir=None)`, `verify(id)` (re-hash; raises
   `feature_unavailable`), `probe(id)`, `run(snapshot, sample_path, sample_sha256, timeout_s=)`.
 - `svc.signature.observe(path) -> signature dict` (status mapping in §5).
@@ -281,10 +290,18 @@ size and mtime are stored; before every run (and version probe) it is re-hashed 
 not_absolute, alternate_data_stream, ambiguous_path, out_of_scope, not_exe, unexpected_tool_name, missing, link,
 not_regular_file, not_directory, unreadable, not_pe, tool_is_artifact, rules_required, no_rules, unexpected`.
 
+**Tool identity is checked by file name only.** The prefix rule stops an accidental or careless choice of a shell or
+interpreter, but a renamed binary (for example `python.exe` copied to `capa.exe`) passes it: Sentinel does not verify
+that the executable really is capa/FLOSS/diec/YARA (no publisher signature or version-resource check, because the
+upstream builds are not consistently signed or versioned). The path is configured deliberately by the local user and its
+SHA-256 is pinned from then on, so the residual risk is a user configuring a wrong binary, not a later swap. Configure
+only binaries obtained from the upstream projects.
+
 YARA `rules_dir`: same path rules, must be a real directory; only direct children `*.yar`/`*.yara` (regular, ≤ 4 MiB each,
 ≤ 256 files) are used; their names+hashes form `rules_digest`, re-checked before each run (changed → tool `unavailable`).
 
-Fixed argument templates (`<sample>` is the artifact's registered, revalidated path; it is never `argv[0]`):
+Fixed argument templates (`<sample>` is the artifact's registered path, pinned and re-hashed as described in §5.1; it is
+never `argv[0]`):
 
 | Tool | Version | Analysis |
 |---|---|---|
@@ -306,7 +323,36 @@ sentinel/staticanalysis/authenticode.ps1 -PathB64 <base64 UTF-8 path>`; the scri
 `Get-AuthenticodeSignature -LiteralPath`. Mapping: `Valid→valid`, `NotSigned→unsigned`, `HashMismatch|NotTrusted→invalid`,
 `UnknownError|NotSupportedFileFormat|Incompatible|<other>→unverified`, tool failure/timeout/bad output → `error`.
 `signature_type` (`authenticode|catalog|none|unknown`) distinguishes catalog-signed files. Timeout 60 s, stdout 64 KiB,
-memory 1 GiB. The file's bytes are re-verified after the check. The signature is observed on every run (not cached).
+memory 1 GiB. The signature is observed on every run (not cached).
+
+### 5.1 Path-based steps: pinning and its limits
+
+The optional tools and `Get-AuthenticodeSignature` read the registered path (they cannot be fed bytes on stdin). For
+that step the job opens the file with `CreateFileW(GENERIC_READ, FILE_SHARE_READ)` — a handle that denies every other
+opener write, delete and rename access — checks that the pinned handle's file id is the registered one, re-hashes the
+file under the pin (`ctx.artifacts.revalidate`), runs all tools and the signature check, checks that the path still
+names the pinned file, and only then releases it. While pinned, the bytes the tools and Authenticode read are the
+registered bytes: an in-place rewrite, truncation, append, delete or rename fails with a sharing violation. Readers that
+allow read sharing (the tools, PowerShell) are unaffected. Outcomes:
+- file changed/vanished before the pin, or the re-hash under the pin differs → `blocked`, `artifact_changed`;
+- another process already holds the file open for writing or deletion, so it cannot be pinned → `failed`, `conflict`
+  (`details.reason: "artifact_in_use"`); nothing path-based runs. Retry once the other process closes it.
+
+Why a pin and not a private copy (as the Ghidra adapter uses): Authenticode on a copy would lose nothing for embedded
+signatures, but **catalog signatures may not resolve for a copy** (catalog membership is looked up through the Windows
+catalog database for the file being checked; a copy under a private name/location is not guaranteed to be matched), so a
+catalog-signed OS binary could appear `unsigned`. The pin keeps the original path (and argv shape) while giving the
+same guarantee for the bytes.
+
+Remaining limits:
+- Writers that bypass the file-system share check are not stopped: raw volume/disk writes and kernel-mode code (drivers,
+  file-system filters) with administrator/SYSTEM rights.
+- The pin covers the file's data, not its name's parents: if a parent directory is renamed and another file placed at
+  the old path during the step, a tool started afterwards could read that file. The final path check catches a
+  redirection still in place when the step ends (→ `blocked`), not one that was undone before then.
+- A file mapped for writing (`MapViewOfFile`) by another process before the pin is refused like an open writer.
+- Off Windows (development only) no pin is taken; the file is re-hashed before and after the step and the run carries
+  the limitation "The file could not be locked against writes on this platform…".
 
 ## 6. Settings (`GET/POST /settings`, owner `staticanalysis`)
 
@@ -332,9 +378,15 @@ advanced analysis runs the built-in parser only and says so in `limitations`.
 
 Cache key = digest of `{sha256, level, parser version, parser limits, static.strings_min_length, static.strings_max,
 tools: [{id, version, sha256, rules_digest}]}`. Only `completed`, `malformed` and `unsupported` results are cached; `partial`
-ones are not. A cache hit still re-hashes the file (`ctx.artifacts.revalidate`); a miss reads bytes with
+ones are not. A cache hit still re-hashes the file (under the §5.1 pin); a miss reads bytes with
 `ctx.artifacts.read_verified` (must hash to the registered SHA-256). Files that change get a new SHA-256 on re-registration,
-so stale results are never reused; the old artifact is marked `changed` and its runs say so.
+so stale results are never reused; the old artifact is marked `changed` and its runs and pages say so (§1.2, §1.3).
+
+Storage: strings and imports are inserted in short write transactions (each commits after ~0.1 s, in chunks of 25 rows)
+under a `static_results` row with status `pending` and no cache key; one final transaction sets the real status and the
+cache key, so a result becomes visible and cacheable atomically and the SQLite write lock is never held long, even when
+other in-process jobs keep the GIL busy. A failed store deletes its pending row (rows cascade); pending rows left by a
+process that stopped mid-store are deleted on the first store of the next process. `pending` is never served.
 
 ## 9. Limitations
 
@@ -342,7 +394,9 @@ so stale results are never reused; the old artifact is marked `changed` and its 
   under `-I`) under the same user account: there is no AppContainer/low-integrity token or network firewall rule; the
   worker simply contains no network, file or process code and is single-process, memory-capped and UI-restricted.
 - RVA mapping follows section headers (raw pointers aligned down to 512 bytes); exotic loader behaviours (overlapping
-  headers, section alignment < page size quirks) may be reported differently from Windows' loader.
+  headers, section alignment < page size quirks) may be reported differently from Windows' loader. Section entropy is
+  computed over the disjoint segments the section boundaries form, so each byte is read once however many (up to 96)
+  section headers overlap it; values equal a per-section computation.
 - Not parsed: Rich header, relocations, load config/CFG tables, .NET metadata (only flagged `dotnet`), resource names below the
   type level, PE checksum validation, ELF/Mach-O (reported `unsupported`).
 - Strings: printable ASCII and ASCII-range UTF-16LE only; domains are matched against a curated TLD list; IPs inside

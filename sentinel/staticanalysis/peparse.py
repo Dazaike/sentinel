@@ -110,22 +110,62 @@ def _flags(value, table):
     return [name for bit, name in sorted(table.items()) if value & bit]
 
 
-def entropy(buf, ranges=None):
-    """Shannon entropy (bits per byte, 0-8) of ``buf`` or of the given ``[(start, end), ...]`` slices of it."""
-    mv = memoryview(buf)
-    counts = collections.Counter()
-    total = 0
-    for a, b in (ranges or [(0, len(mv))]):
-        if b > a:
-            counts.update(mv[a:b])
-            total += b - a
+def _entropy_of(hist, total):
     if not total:
         return None
     ent = 0.0
-    for c in counts.values():
-        p = c / total
-        ent -= p * math.log2(p)
+    for c in hist:
+        if c:
+            p = c / total
+            ent -= p * math.log2(p)
     return round(ent, 4)
+
+
+def _histogram(mv, a, b):
+    counts = collections.Counter(mv[a:b])
+    return [counts.get(i, 0) for i in range(256)]
+
+
+def entropy(buf, ranges=None):
+    """Shannon entropy (bits per byte, 0-8) of ``buf`` or of the given ``[(start, end), ...]`` slices of it."""
+    mv = memoryview(buf)
+    hist, total = [0] * 256, 0
+    for a, b in (ranges or [(0, len(mv))]):
+        if b > a:
+            hist = [x + y for x, y in zip(hist, _histogram(mv, a, b))]
+            total += b - a
+    return _entropy_of(hist, total)
+
+
+def span_entropies(buf, spans):
+    """Entropy of each ``(start, end)`` span of ``buf`` (``None`` when empty), reading every byte at most once however
+    the spans overlap.
+
+    The span boundaries split the buffer into disjoint segments; each segment covered by some span is counted once and
+    a span's histogram is a difference of prefix sums. Overlapping or duplicated section headers therefore cost one
+    pass over the covered bytes instead of one pass per header (QA-31)."""
+    mv = memoryview(buf)
+    points = sorted({p for a, b in spans if b > a for p in (a, b)})
+    index = {p: i for i, p in enumerate(points)}
+    covered = [False] * max(len(points) - 1, 0)
+    for a, b in spans:
+        if b > a:
+            for i in range(index[a], index[b]):
+                covered[i] = True
+    prefix = [[0] * 256]
+    for i, is_covered in enumerate(covered):
+        if is_covered:
+            prefix.append([x + y for x, y in zip(prefix[-1], _histogram(mv, points[i], points[i + 1]))])
+        else:
+            prefix.append(prefix[-1])
+    out = []
+    for a, b in spans:
+        if b <= a:
+            out.append(None)
+            continue
+        lo, hi = prefix[index[a]], prefix[index[b]]
+        out.append(_entropy_of([y - x for x, y in zip(lo, hi)], b - a))
+    return out
 
 
 class PEError(Exception):
@@ -315,8 +355,11 @@ class _PE:
                 self.note(f"section {name!r} declares an implausibly large size")
             self.secs.append({"name": name, "va": va, "vsize": vsize, "rsize": rsize, "ptr": ptr_al, "chars": ch,
                               "virtual_address": va, "virtual_size": vsize, "raw_offset": ptr, "raw_size": rsize,
-                              "file_end": end, "entropy": entropy(self.d, [(start, end)]),
+                              "file_end": end, "entropy": None, "span": (start, end),
                               "characteristics": _flags(ch, SECTION_CHARS), "characteristics_raw": ch})
+        spans = [sec.pop("span") for sec in self.secs]
+        for sec, ent in zip(self.secs, span_entropies(self.d, spans)):
+            sec["entropy"] = ent
 
     # -- imports
 

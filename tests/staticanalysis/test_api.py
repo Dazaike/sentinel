@@ -5,6 +5,7 @@ import os
 import re
 import struct
 import unittest
+import unittest.mock
 
 import sentinel.staticanalysis as sa
 from sentinel.staticanalysis import runner
@@ -213,17 +214,95 @@ class CacheAndIdentityTests(StaticTestCase):
         self.assertEqual(job["state"], "blocked")
         self.assertEqual(job["error"]["code"], "artifact_changed")
 
-    def test_file_changed_during_signature_check_is_detected(self):
+    def test_file_cannot_change_during_signature_check(self):
+        """The registered file is pinned (no write/delete sharing) while the path-based steps read it (QA-33)."""
         art = self.register("sample.exe", sample_pe())
+        refused = []
 
         def sig_then_tamper(argv, timeout_s):
-            with open(art["path"], "ab") as fh:
-                fh.write(b"race")
+            try:
+                with open(art["path"], "ab") as fh:
+                    fh.write(b"race")
+            except PermissionError:
+                refused.append(True)
+            with open(art["path"], "rb") as fh:  # readers are unaffected
+                refused.append(fh.read() == sample_pe())
             return RunResult(0, b'{"ok":true,"status":"NotSigned","signature_type":"None"}', b"")
         self.svc.signature.runner = sig_then_tamper
         job = self.analyze(art["id"])
-        self.assertEqual(job["state"], "blocked")
-        self.assertEqual(job["error"]["code"], "artifact_changed")
+        self.assertEqual(job["state"], "completed", job)
+        self.assertEqual(refused, [True, True])
+        self.assertEqual(self.c.get(f"/artifacts/{art['id']}").json()["status"], "valid")
+        with open(art["path"], "ab") as fh:  # the pin is released after the step
+            fh.write(b"later")
+
+    def test_file_open_for_writing_elsewhere_fails_typed(self):
+        art = self.register("sample.exe", sample_pe())
+        with open(art["path"], "r+b"):
+            job = self.analyze(art["id"])
+        self.assertEqual((job["state"], job["error"]["code"]), ("failed", "conflict"), job)
+        self.assertEqual(job["error"]["details"]["reason"], "artifact_in_use")
+        self.assertEqual(self.sig_calls, [])
+        self.assertEqual(self.static(art["id"])["status"], "failed")
+        self.assertEqual(self.analyze(art["id"])["state"], "completed")
+
+    def test_sub_resources_of_changed_artifact_are_marked(self):
+        art = self.register("sample.exe", sample_pe())
+        self.assertEqual(self.analyze(art["id"])["state"], "completed")
+        base = f"/artifacts/{art['id']}"
+        for sub in ("strings", "imports", "capabilities"):
+            page = self.c.get(f"{base}/{sub}").json()
+            self.assertEqual((page["artifact_status"], page["sha256"], page["limitations"]), ("valid", art["sha256"], []))
+        with open(art["path"], "ab") as fh:
+            fh.write(b"appended")
+        self.assertEqual(self.analyze(art["id"])["state"], "blocked")
+        for sub in ("strings", "imports", "capabilities"):
+            page = self.c.get(f"{base}/{sub}").json()
+            self.assertEqual(page["artifact_status"], "changed")
+            self.assertIn(f"describes the bytes registered as {art['sha256']}", page["limitations"][0])
+            self.assertTrue(page["items"])
+
+    def test_store_uses_short_transactions_and_publishes_atomically(self):
+        """QA-01: string/import rows go in in short transactions; readers never see a half-stored result."""
+        from sentinel.staticanalysis import service
+        art = self.register("many.exe", sample_pe(strings=[f"fixture string {i:05d}" for i in range(400)]))
+        db, seen = self.ctx.db, []
+        orig = db.transaction
+
+        def spy():
+            # at the start of every write transaction no non-pending result may lack rows it will later have
+            seen.append(db.query("SELECT id, status, strings_count FROM static_results"))
+            return orig()
+        db.transaction = spy
+        try:
+            with unittest.mock.patch.object(service, "STORE_TX_SECONDS", 0.0):
+                self.assertEqual(self.analyze(art["id"])["state"], "completed")
+        finally:
+            del db.transaction
+        self.assertGreater(len(seen), 400 // service.STORE_CHUNK_ROWS)  # one chunk per transaction here
+        self.assertTrue(any(r["status"] == service.PENDING for snap in seen for r in snap))
+        for snap in seen:
+            for r in snap:
+                if r["status"] != service.PENDING:
+                    got = db.scalar("SELECT COUNT(*) FROM static_strings WHERE result_id = ?", (r["id"],))
+                    self.assertEqual(got, r["strings_count"])
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM static_results WHERE status = ?", (service.PENDING,)), 0)
+        st = self.static(art["id"])
+        self.assertEqual(self.c.get(f"/artifacts/{art['id']}/strings").json()["page"]["total"], st["strings_summary"]["stored"])
+
+    def test_store_failure_and_stale_pending_rows_are_removed(self):
+        from sentinel.staticanalysis import service
+        db = self.ctx.db
+        db.execute("INSERT INTO static_results(id, schema_version, sha256, level, cache_key, parser_version, format, status,"
+                   " summary, capabilities, error, limitations, strings_count, imports_count, created_at)"
+                   " VALUES ('sres_stale', 1, 'x', 'basic', NULL, '1', 'pe', 'pending', '{}', '[]', NULL, '[]', 1, 0, 'now')")
+        db.execute("INSERT INTO static_strings VALUES ('sres_stale', 0, 0, 'ascii', 'plain', 'left over', 9)")
+        art = self.register("sample.exe", sample_pe())
+        with unittest.mock.patch.object(service, "IMPORTS_SQL", "INSERT INTO no_such_table VALUES (?,?,?,?,?,?)"):
+            self.assertEqual(self.analyze(art["id"])["state"], "failed")
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM static_results"), 0)
+        self.assertEqual(db.scalar("SELECT COUNT(*) FROM static_strings"), 0)
+        self.assertEqual(self.analyze(art["id"])["state"], "completed")
 
 
 class InputSafetyTests(StaticTestCase):

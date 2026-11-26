@@ -82,7 +82,7 @@ Job `result`: `{decompilation_id, artifact_id, status, cached, function_count, p
 `GET /decompilations/:id`:
 
 ```json
-{"schema_version": 1, "id": "dec_…", "artifact_id": "art_…", "sha256": "…", "status": "completed", "cached": false,
+{"schema_version": 1, "id": "dec_…", "artifact_id": "art_…", "sha256": "…", "artifact_status": "valid", "status": "completed", "cached": false,
  "data_id": "dec_…", "tool": {"id": "ghidra", "version": "11.1.2", "pin_digest": "…", "script_sha256": "…"},
  "settings": {"max_functions": 50000, "max_pseudocode_functions": 200, "max_pseudocode_chars": 30000},
  "program": {"ghidra_version": "11.1.2", "program": {"language": "x86:LE:64:default", "compiler": "windows",
@@ -110,7 +110,8 @@ credential_access process_creation privilege`).
             "has_pseudocode": true,
             "imports": ["KERNEL32.DLL!VirtualAllocEx", "KERNEL32.DLL!WriteProcessMemory", "KERNEL32.DLL!CreateRemoteThread"]}],
  "page": {"limit": 50, "offset": 0, "total": 1}, "decompilation_id": "dec_…", "status": "completed",
- "tool": {"id": "ghidra", "version": "11.1.2"}, "truncated": false}
+ "tool": {"id": "ghidra", "version": "11.1.2"}, "truncated": false,
+ "sha256": "9f2c…", "artifact_status": "valid", "limitations": []}
 ```
 
 Field notes:
@@ -119,10 +120,15 @@ Field notes:
 - `capability_ids` are the static capabilities of the same artifact whose import or API evidence names one of those APIs.
 - `xrefs_out` counts internal calls plus imported calls.
 - `xrefs_in` is Ghidra's reference count to the entry point.
+- `sha256` is the bytes the decompilation analysed and `artifact_status` the artifact's current status. Once the
+  artifact is `changed`/`missing`, `limitations` starts with "The artifact is now <status>; this result describes the
+  bytes registered as <sha256>." — the same marker as `GET /decompilations/:id` (which also carries `artifact_status`).
+  The functions are still served, never as current.
 
 `GET /artifacts/:id/functions/:function_id` adds `signature`, `pseudocode` (untrusted text or `null`),
 `pseudocode_truncated`, `calls` / `called_by` (`[{id|null, name|null, address}]`, first 500), `strings` (referenced
-strings, ≤ 32), `decompilation_id`, `status` and `limitations`.
+strings, ≤ 32), `decompilation_id`, `status`, `sha256`, `artifact_status` and `limitations` (with the same first
+limitation when the artifact changed).
 
 ### 1.4 Sharing functions as evidence
 

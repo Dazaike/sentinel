@@ -164,6 +164,26 @@ class DecompileTests(DeepTestCase):
         self.assertEqual((job["state"], job["error"]["code"]), ("blocked", "artifact_changed"))
         self.assertEqual(len(self.ghidra.calls), 1)
 
+    def test_functions_of_changed_artifact_are_marked(self):
+        """QA-34: list and detail say the functions describe the previously registered bytes, like the decompilation."""
+        art = self.ready_artifact("sample.exe", artifact_pe(), ART_FUNCTIONS)
+        self.assertEqual(self.decompile(art["id"])["state"], "completed")
+        page = self.c.get(f"/artifacts/{art['id']}/functions").json()
+        self.assertEqual((page["artifact_status"], page["sha256"], page["limitations"]), ("valid", art["sha256"], []))
+        fid = page["items"][0]["id"]
+        one = self.c.get(f"/artifacts/{art['id']}/functions/{fid}").json()
+        self.assertEqual(one["artifact_status"], "valid")
+        self.assertFalse(any("artifact is now" in x for x in one["limitations"]))
+        with open(art["path"], "ab") as fh:
+            fh.write(b"x")
+        self.assertEqual(self.decompile(art["id"])["state"], "blocked")
+        page = self.c.get(f"/artifacts/{art['id']}/functions").json()
+        one = self.c.get(f"/artifacts/{art['id']}/functions/{fid}").json()
+        dec = self.c.get(f"/decompilations/{page['decompilation_id']}").json()
+        for body in (page, one, dec):
+            self.assertEqual((body["artifact_status"], body["sha256"]), ("changed", art["sha256"]))
+            self.assertIn(f"describes the bytes registered as {art['sha256']}", body["limitations"][0])
+
     def test_tampered_working_copy_is_discarded(self):
         art = self.ready_artifact("sample.exe", artifact_pe())
 
