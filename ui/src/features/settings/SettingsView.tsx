@@ -9,7 +9,8 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components
 import { headerClass, Icon, PageTitle, PlainHead, SectionTitle } from "@/components/common"
 import { useDialogs } from "@/components/confirm"
 import { JobProgress } from "@/features/analysis/JobProgress"
-import { ErrorNotice, Field, Loading, LocalityTag, Muted, Tag, Unavailable } from "@/features/shared/kit"
+import { CopyValue, ErrorNotice, Field, Loading, LocalityTag, Muted, Tag, Unavailable } from "@/features/shared/kit"
+import { fmtTime } from "@/lib/format"
 import { useAction, useV1Query, type Query } from "@/features/shared/useV1"
 import {
   configureIntelProvider,
@@ -480,22 +481,55 @@ function IntelSection() {
   )
 }
 
+/** Expected executable name prefix per tool (docs/api/static.md §4); the server enforces it. */
+const TOOL_PREFIX: Record<string, string> = { capa: "capa", floss: "floss", die: "diec", yara: "yara" }
+
+const TOOL_STATUS_TEXT: Record<string, string> = {
+  unconfigured: "not configured",
+  configured: "configured, version not checked yet",
+  ok: "ready",
+  error: "error",
+  changed: "the executable changed since it was configured; set it again",
+  missing: "the executable is missing",
+}
+
 function ToolRow({ t, onSaved }: { t: Tool; onSaved: () => void }) {
-  const [path, setPath] = useState("")
+  const [path, setPath] = useState(t.path ?? "")
+  const [rulesDir, setRulesDir] = useState(t.rules_dir ?? "")
   const [editing, setEditing] = useState(false)
   const [job, setJob] = useState<Job | null>(null)
   const act = useAction()
+  const prefix = TOOL_PREFIX[t.id]
+  const fileName = path.trim().split("\\").pop() ?? ""
+  const nameWarning =
+    path.trim() && (!/\.exe$/i.test(fileName) || (prefix && !fileName.toLowerCase().startsWith(prefix)))
+      ? `The file must be an .exe whose name starts with “${prefix ?? t.id}”.`
+      : null
   return (
     <li className="grid gap-1.5 border-b px-3 py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="font-medium">{t.name}</span>
-        <Tag tone={t.available ? "ok" : undefined}>{t.available ? "available" : t.configured ? "unavailable" : "not configured"}</Tag>
+        <Tag tone={t.available ? "ok" : t.status === "changed" || t.status === "missing" || t.status === "error" ? "high" : undefined}>{TOOL_STATUS_TEXT[t.status] ?? t.status}</Tag>
         {t.version && <span className="font-mono text-muted-foreground">{t.version}</span>}
-        <span className="text-muted-foreground">{t.status}</span>
         <span className="flex-1" />
         <Button variant="outline" size="sm" onClick={() => setEditing((v) => !v)}>
-          Set path
+          {t.configured ? "Change path" : "Set path"}
         </Button>
+        {t.configured && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={act.busy}
+            onClick={() =>
+              act.run(async () => {
+                await configureTool(t.id, { path: null })
+                onSaved()
+              })
+            }
+          >
+            Remove
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -506,30 +540,53 @@ function ToolRow({ t, onSaved }: { t: Tool; onSaved: () => void }) {
             })
           }
         >
-          Check
+          Check version
         </Button>
       </div>
+      {t.description && <p className="text-[11px] text-muted-foreground">{t.description}</p>}
+      {t.path && (
+        <p className="text-[11px] text-muted-foreground">
+          <CopyValue value={t.path} />
+          {t.sha256 && <span className="font-mono"> · sha256 {t.sha256.slice(0, 12)}…</span>}
+          {t.checked_at && ` · checked ${fmtTime(t.checked_at)}`}
+        </p>
+      )}
       {t.reason && <p className="text-[11px] text-muted-foreground">{t.reason}</p>}
+      {t.limitations.map((l, i) => (
+        <p key={i} className="text-[10px] text-muted-foreground">
+          {l}
+        </p>
+      ))}
       {editing && (
         <form
-          className="flex flex-wrap items-center gap-2"
+          className="grid gap-2"
           onSubmit={(e) => {
             e.preventDefault()
             void act.run(async () => {
-              await configureTool(t.id, path.trim())
+              await configureTool(t.id, t.requires_rules ? { path: path.trim(), rules_dir: rulesDir.trim() || null } : { path: path.trim() })
               setEditing(false)
               onSaved()
             })
           }}
         >
-          <Input aria-label={`${t.name} executable path`} value={path} onChange={(e) => setPath(e.target.value)} placeholder={"C:\\Tools\\tool.exe"} className="w-96 font-mono" spellCheck={false} />
-          <Button type="submit" variant="outline" size="sm" disabled={!path.trim() || act.busy}>
-            Save
-          </Button>
+          <p className="text-[11px] text-muted-foreground">
+            Absolute local path to the tool's .exe (name starting with “{prefix ?? t.id}”). It must be a regular PE file, not a link, not a registered
+            artifact. Sentinel stores its hash and refuses to run it if it changes.
+          </p>
+          <Input aria-label={`${t.name} executable path`} value={path} onChange={(e) => setPath(e.target.value)} placeholder={`C:\\Tools\\${prefix ?? t.id}.exe`} className="w-full max-w-xl font-mono" spellCheck={false} />
+          {t.requires_rules && (
+            <Input aria-label={`${t.name} rules folder`} value={rulesDir} onChange={(e) => setRulesDir(e.target.value)} placeholder={"C:\\Rules\\local (folder with .yar files)"} className="w-full max-w-xl font-mono" spellCheck={false} />
+          )}
+          {nameWarning && <p className="text-xs text-med">{nameWarning}</p>}
+          <div>
+            <Button type="submit" variant="outline" size="sm" disabled={!path.trim() || act.busy || (t.requires_rules && !rulesDir.trim())}>
+              Save
+            </Button>
+          </div>
         </form>
       )}
       {act.error && <ErrorNotice error={act.error} />}
-      {job && <JobProgress key={job.id} job={job} title={`Check ${t.name}`} compact onDone={onSaved} />}
+      {job && <JobProgress key={job.id} job={job} title={`Check ${t.name}`} compact onDone={onSaved} onError={onSaved} />}
     </li>
   )
 }
@@ -542,7 +599,10 @@ function ToolsSection() {
       <SectionTitle>
         <span id="set-tools">Static analysis tools</span>
       </SectionTitle>
-      <p className="mb-2 max-w-3xl text-xs text-muted-foreground">Optional local tools run with fixed arguments on registered files. Sentinel never runs the file being analyzed.</p>
+      <p className="mb-2 max-w-3xl text-xs text-muted-foreground">
+        Optional local tools for advanced static analysis. They run with fixed arguments, a private temp folder and resource limits on registered files.
+        Sentinel never runs the file being analyzed.
+      </p>
       {gate}
       {q.loading && !q.data && <Loading />}
       {q.data && (

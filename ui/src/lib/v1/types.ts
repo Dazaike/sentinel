@@ -621,45 +621,148 @@ export const intelPreview = obj({
 })
 export type IntelPreview = Infer<typeof intelPreview>
 
-// ---------------------------------------------------------------- Static (Agent 4)
+// ---------------------------------------------------------------- Static (Agent 4, docs/api/static.md §1)
+
+export const STATIC_STATUSES = ["completed", "partial", "malformed", "unsupported", "failed"] as const
+export type StaticStatus = (typeof STATIC_STATUSES)[number]
+export const SIGNATURE_STATUSES = ["valid", "invalid", "unsigned", "unverified", "error"] as const
+
+const staticError = withDefault(nullable(obj({ code: str, message: withDefault(str, "") })), null)
+
+export const staticSection = obj({
+  name: str,
+  virtual_address: withDefault(nullable(int), null),
+  virtual_size: int,
+  raw_offset: withDefault(nullable(int), null),
+  raw_size: int,
+  entropy: nullable(num),
+  characteristics: withDefault(strs, []),
+})
+
+export const staticPe = obj({
+  pe_type: withDefault(nullable(str), null),
+  machine: nullable(str),
+  arch: nullable(str),
+  timestamp: withDefault(nullable(str), null),
+  subsystem: nullable(str),
+  is_dll: nullable(bool),
+  characteristics: withDefault(strs, []),
+  dll_characteristics: withDefault(strs, []),
+  entry_point: withDefault(unknownValue, null),
+  entry_section: withDefault(nullable(str), null),
+  image_base: withDefault(unknownValue, null),
+  linker_version: withDefault(nullable(str), null),
+  sections: arr(staticSection),
+  import_count: nullable(int),
+  import_dll_count: withDefault(nullable(int), null),
+  imports_truncated: withDefault(bool, false),
+  export_count: nullable(int),
+  export_name: withDefault(nullable(str), null),
+  overlay_size: nullable(int),
+  resources: withDefault(
+    nullable(obj({ count: int, types: strs, version_info: withDefault(nullable(record(unknownValue)), null), manifest: withDefault(nullable(record(unknownValue)), null) })),
+    null,
+  ),
+  tls: withDefault(nullable(obj({ present: withDefault(bool, false), callbacks: withDefault(nullable(int), null) })), null),
+  dotnet: withDefault(bool, false),
+  debug: withDefault(nullable(obj({ pdb: withDefault(nullable(str), null) })), null),
+  anomalies: withDefault(arr(unknownValue), []),
+})
+export type StaticPe = Infer<typeof staticPe>
+
+const staticIndicator = obj({ type: str, value: str, count: withDefault(int, 1), first_offset: withDefault(nullable(int), null), scope: withDefault(nullable(str), null) })
+export type StaticIndicator = Infer<typeof staticIndicator>
+
+export const staticSignature = obj({
+  status: oneOf(SIGNATURE_STATUSES),
+  raw_status: withDefault(nullable(str), null),
+  status_message: withDefault(nullable(str), null),
+  signature_type: withDefault(nullable(str), null),
+  is_os_binary: withDefault(nullable(bool), null),
+  signer: withDefault(nullable(unknownValue), null),
+  timestamped: withDefault(nullable(bool), null),
+  observed_at: withDefault(nullable(str), null),
+  tool: withDefault(nullable(str), null),
+  limitations,
+})
+export type StaticSignature = Infer<typeof staticSignature>
+
+export const installTimeEstimate = obj({
+  value: nullable(str),
+  confidence: withDefault(nullable(str), null),
+  basis: withDefault(nullable(str), null),
+  limitations,
+})
+
+export const staticTool = obj({
+  id: str,
+  name: withDefault(str, ""),
+  version: withDefault(nullable(str), null),
+  status: str,
+  reason: withDefault(nullable(str), null),
+  duration_s: withDefault(nullable(num), null),
+  findings: withDefault(unknownValue, null),
+  limitations,
+})
 
 export const staticResult = obj({
+  id: withDefault(nullable(str), null),
   artifact_id: str,
   sha256: str,
   level: str,
-  status: str,
+  status: oneOf(STATIC_STATUSES),
   format: str,
-  pe: nullable(
-    obj({
-      machine: nullable(str),
-      arch: nullable(str),
-      timestamp: withDefault(unknownValue, null),
-      subsystem: nullable(str),
-      is_dll: nullable(bool),
-      entry_point: withDefault(unknownValue, null),
-      image_base: withDefault(unknownValue, null),
-      sections: arr(obj({ name: str, virtual_size: int, raw_size: int, entropy: nullable(num), characteristics: withDefault(strs, []) })),
-      import_count: nullable(int),
-      export_count: nullable(int),
-      overlay_size: nullable(int),
-      resources: withDefault(nullable(obj({ count: int, types: strs })), null),
-    }),
+  artifact_status: withDefault(str, "valid"),
+  cached: withDefault(bool, false),
+  file: withDefault(nullable(obj({ size: withDefault(nullable(int), null), entropy: withDefault(nullable(num), null) })), null),
+  pe: nullable(staticPe),
+  signature: nullable(staticSignature),
+  file_times: withDefault(
+    nullable(obj({ modified: withDefault(nullable(str), null), created: withDefault(nullable(str), null), install_time_estimate: withDefault(nullable(installTimeEstimate), null) })),
+    null,
   ),
-  signature: nullable(
-    obj({ status: oneOf(["valid", "invalid", "unsigned", "unverified", "error"] as const), signer: nullable(str), limitations }),
+  packing: withDefault(
+    nullable(obj({ suspected: nullable(bool), confidence: withDefault(nullable(str), null), reasons: withDefault(strs, []), limitations })),
+    null,
   ),
-  packing: withDefault(nullable(obj({ suspected: bool, reasons: strs })), null),
-  tools: withDefault(arr(obj({ id: str, version: nullable(str), status: str })), []),
+  imports_summary: withDefault(nullable(obj({ count: int, dll_count: int, truncated: withDefault(bool, false) })), null),
+  strings_summary: withDefault(nullable(obj({ stored: int, seen: int, truncated: withDefault(bool, false), by_kind: withDefault(record(int), {}) })), null),
+  indicators: withDefault(arr(staticIndicator), []),
+  indicators_truncated: withDefault(bool, false),
+  capability_count: withDefault(nullable(int), null),
+  tools: withDefault(arr(staticTool), []),
+  error: staticError,
+  evidence_refs: withDefault(strs, []),
   limitations,
+  analyzed_at: withDefault(nullable(str), null),
   created_at: str,
 })
 export type StaticResult = Infer<typeof staticResult>
 
 export const STRING_KINDS = ["url", "ip", "domain", "path", "registry", "plain"] as const
-export const staticString = obj({ offset: int, encoding: str, kind: oneOf(STRING_KINDS), value: str })
+export const STRING_ENCODINGS = ["ascii", "utf16le", "floss_decoded", "floss_stack", "floss_tight"] as const
+export const staticString = obj({
+  offset: nullable(int),
+  encoding: str,
+  kind: oneOf(STRING_KINDS),
+  value: str,
+  length: withDefault(nullable(int), null),
+  truncated: withDefault(bool, false),
+})
 export type StaticString = Infer<typeof staticString>
-export const staticImport = obj({ dll: str, name: optional(nullable(str)), ordinal: optional(nullable(int)) })
+export const staticImport = obj({ dll: str, name: withDefault(nullable(str), null), ordinal: withDefault(nullable(int), null), delay_load: withDefault(bool, false) })
 export type StaticImport = Infer<typeof staticImport>
+export const CAPABILITY_CATEGORIES = [
+  "injection",
+  "keyboard_monitoring",
+  "screen_capture",
+  "cryptography",
+  "persistence",
+  "network",
+  "credential_access",
+  "process_creation",
+  "privilege",
+] as const
 export const capability = obj({
   id: str,
   category: str,
@@ -668,10 +771,28 @@ export const capability = obj({
   confidence: oneOf(CONFIDENCE),
   evidence: withDefault(arr(obj({ type: str, value: str })), []),
   description: withDefault(str, ""),
+  source: withDefault(str, "sentinel.static"),
 })
 export type Capability = Infer<typeof capability>
 
-export const tool = obj({ id: str, name: str, configured: bool, available: bool, version: nullable(str), status: str, reason: withDefault(nullable(str), null) })
+export const TOOL_STATUSES = ["unconfigured", "configured", "ok", "error", "changed", "missing"] as const
+export const tool = obj({
+  id: str,
+  name: str,
+  description: withDefault(str, ""),
+  configured: bool,
+  available: bool,
+  version: nullable(str),
+  status: str,
+  reason: withDefault(nullable(str), null),
+  path: withDefault(nullable(str), null),
+  sha256: withDefault(nullable(str), null),
+  requires_rules: withDefault(bool, false),
+  rules_dir: withDefault(nullable(str), null),
+  configured_at: withDefault(nullable(str), null),
+  checked_at: withDefault(nullable(str), null),
+  limitations,
+})
 export type Tool = Infer<typeof tool>
 
 // ---------------------------------------------------------------- Rules (Agent 5, docs/api/rules.md §2)

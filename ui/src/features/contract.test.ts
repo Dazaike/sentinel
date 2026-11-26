@@ -60,7 +60,36 @@ const CHECKS: Record<string, Check<unknown>> = {
   rules_rollback_approval: C(T.approvalEnvelope),
   rules_rollback: C(T.rollbackResult),
   rules_catalog: C(obj({ revision: unknownValue, items: unknownValue })),
+  static_artifact_register: C(T.artifact),
+  static_bad_register: C(T.artifact),
+  static_analyze_accepted: C(T.accepted),
+  static_advanced_accepted: C(T.accepted),
+  static_bad_accepted: C(T.accepted),
+  static_job: C(T.job),
+  static_unsupported_job: C(T.job),
+  static_result: C(T.staticResult),
+  static_unsupported_result: C(T.staticResult),
+  static_strings: C(T.paged(T.staticString)),
+  static_strings_url: C(T.paged(T.staticString)),
+  static_imports: C(T.paged(T.staticImport)),
+  static_capabilities: C(T.paged(T.capability)),
+  static_tools: C(T.paged(T.tool)),
+  static_tool_get: C(T.tool),
 }
+
+describe("static error answers", () => {
+  test("not analysed yet, rejected tool path and unconfigured tool test", () => {
+    const expected: Record<string, string> = { static_not_yet: "not_found", static_tool_config_bad: "validation_failed", static_tool_test_unconfigured: "feature_unavailable" }
+    for (const [k, code] of Object.entries(expected)) expect(parseErrorEnvelope(contract[k].status, contract[k].body, null).code).toBe(code)
+    expect(fieldErrors(parseErrorEnvelope(422, contract.static_tool_config_bad.body, null))[0].code).toBe("unexpected_tool_name")
+  })
+  test("unsupported file result keeps its error and has no PE data", () => {
+    const r = parse(T.staticResult, contract.static_unsupported_result.body)
+    expect(r.status).toBe("unsupported")
+    expect(r.pe).toBeNull()
+    expect(r.error?.code).toBe("unsupported_format")
+  })
+})
 
 describe("captured real responses pass the client validators", () => {
   for (const [name, r] of Object.entries(contract)) {
@@ -124,6 +153,10 @@ describe("docs examples pass the client validators", () => {
     ["intel source", C(T.intelSource), docs.intelSourceDoc],
     ["rules proposal record", C(T.proposalRecord), docs.rulesProposalDoc],
     ["rules exception", C(T.ruleException), docs.rulesExceptionDoc],
+    ["static result (docs §1.2)", C(T.staticResult), docs.staticResultDoc],
+    ["static strings (docs §1.3)", C(T.paged(T.staticString)), docs.staticStringsDoc],
+    ["static imports (docs §1.4)", C(T.paged(T.staticImport)), docs.staticImportsDoc],
+    ["static tools (docs §1.6)", C(T.paged(T.tool)), docs.staticToolsDoc],
   ]
   for (const [name, check, value] of cases) test(name, () => expect(() => parse(check, value)).not.toThrow())
   test("docs analysis result is a valid verdict", () => {

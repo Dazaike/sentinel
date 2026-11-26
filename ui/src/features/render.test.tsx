@@ -14,6 +14,8 @@ import { fxEvidence, fxIntelEvidence, fxInvestigation, fxSnapshot, HOSTILE_TITLE
 import { IntelPreviewView } from "./research/ResearchTab"
 import { fxIntelApprovalNeeded } from "./research/__fixtures__/research"
 import { ProgressBar, Unavailable } from "./shared/kit"
+import { StaticOverview } from "./static/StaticTab"
+import { fxStatic, fxStaticUnsupported } from "./static/__fixtures__/static"
 
 const html = (node: React.ReactNode) => renderToStaticMarkup(<TooltipProvider>{node}</TooltipProvider>)
 
@@ -168,6 +170,27 @@ describe("transfer preview and estimates", () => {
     expect(local).toContain("Local model (stays on this PC)")
     expect(local).toContain("unknown (no price configured for this model)")
     expect(local).toContain("not required")
+  })
+})
+
+describe("static analysis rendering", () => {
+  test("indicators are plain text; signature, packing and install time show their limitations next to the value", () => {
+    const m = html(<StaticOverview r={fxStatic} />)
+    assertInert(m)
+    expect(hrefs(m)).toEqual([])
+    expect(m).toContain("http://malware.example.invalid/payload.exe")
+    expect(m).toContain("unsigned")
+    expect(m).toContain("it is not evidence that the file is safe")
+    expect(m).toContain("Packing is not a malicious verdict")
+    expect(m).toContain("Install time")
+    expect(m).toContain("not when the program first ran")
+    expect(m).toContain("not a build or install date")
+  })
+  test("unsupported files say so and show the parse error", () => {
+    const m = html(<StaticOverview r={fxStaticUnsupported} />)
+    expect(m).toContain("unsupported")
+    expect(m).toContain("Not a PE32/PE32+ image")
+    expect(m).toContain("unsupported_format")
   })
 })
 

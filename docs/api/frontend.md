@@ -1,199 +1,227 @@
-# Sentinel investigation UI — frontend contract (Agent 8, pass 1)
+# Sentinel investigation UI — frontend contract (Agent 8, pass 1 + 1b)
 
 React 19 + Vite + Tailwind 4 + shadcn (`radix-mira`, hugeicons), same toolchain as the existing dashboard. No new
-dependencies. This document lists the screens, the exact `/api/v1` calls each makes, the request bodies the UI sends
-(so backend owners can check them against their schemas), and what is fixture-only until the owning package merges.
+dependencies. This document lists the screens, the exact `/api/v1` calls each makes and the bodies the UI sends.
+Pass 1b reconciled every call with the merged backends (`docs/api/ai.md`, `intel.md`, `rules.md`, `static.md`). The
+UI's response validators were checked against responses captured from `AppEnv(packages=DEFAULT_PACKAGES)` (§5).
 
 ## 1. Code layout
 
 | Path | What |
 |---|---|
-| `ui/src/lib/v1/client.ts` | `V1Client` (`get`/`post`/`raw`), `v1()` app-wide instance, `readToken()` (meta `sentinel-token`), `buildUrl`. Sends `X-Token`; refuses any URL that carries a token-like query parameter or the token value (`token_in_url_refused`, nothing is sent). |
-| `ui/src/lib/v1/errors.ts` | `V1Error {code, message, status, requestId, details, reason}`, `parseErrorEnvelope`, `toV1Error`, `describeError` (title/message for display; `approval_invalid` reasons spelled out). Client-side codes: `network_error`, `http_error` (non-envelope error body), `invalid_response`, `aborted`, `token_in_url_refused`, `approval_boundary`. |
-| `ui/src/lib/v1/validate.ts` | Tiny runtime validator (`obj`, `arr`, `oneOf`, `nullable`, `optional`, `withDefault`, `fraction`, …). Objects keep only declared keys, so added backend fields are ignored; renamed/mistyped fields and unknown enum values become `invalid_response` with the JSON path. |
-| `ui/src/lib/v1/types.ts` | Runtime checks + inferred TS types for every foundation shape and every LEDGER §8 shape. |
-| `ui/src/lib/v1/api.ts` | One typed function per endpoint (table in §3). |
-| `ui/src/lib/v1/sse.ts` | Incremental `text/event-stream` parser (CR/LF/CRLF, split chunks, comments, `retry`, `id`). |
-| `ui/src/lib/v1/jobs.ts` | `followJob(job, {signal, onUpdate})`: fetch-streaming SSE with `X-Token` + `Last-Event-ID`, falls back to `GET /jobs/:id/events?after=` polling (1.5 s) on 429 stream cap / non-SSE answer / dropped streams; `applyEvent` reducer (seq de-dup, stage list, nullable progress, result refs, partial keys, `late_result_discarded`); final `GET /jobs/:id`. |
-| `ui/src/lib/v1/approvals.ts` | Approval boundary: `userConfirmed()`, `issueApproval(draft, confirmation)` (refuses without a confirmation object, sends `confirm: true`), `approvalProblem`, `explainBody`, `acceptProposal`, `rollbackException`, binder-input drafts per action. |
-| `ui/src/lib/v1/present.ts` | Pure display logic: cost/tokens/time (unknown stays "unknown"), budget/retry rule, redaction-placeholder segmentation, transfer-preview summary, verdict/trust labels, `bundleDigest` (same algorithm as `EvidenceRepo.bundle_digest`), analysis freshness, intel cache state, public-indicator extraction, provider-link policy. |
-| `ui/src/features/**` | Screens (below), shared kit (`shared/kit.tsx`, `shared/layout.tsx`, `shared/useV1.ts`), typed fixtures under `**/__fixtures__/`. |
+| `ui/src/lib/v1/client.ts` | `V1Client` (`get`/`post`/`raw`), `v1()` app-wide instance, `readToken()` (meta `sentinel-token`), `buildUrl`. Sends `X-Token`. Refuses any URL that carries a token-like query parameter or the token value (`token_in_url_refused`); nothing is sent. |
+| `ui/src/lib/v1/errors.ts` | `V1Error {code, message, status, requestId, details, reason}`, `parseErrorEnvelope`, `toV1Error`, `fieldErrors` (422 `details.errors`), `describeError`. `describeError` turns `approval_invalid` reasons, rules 409 reasons (`not_open`, `proposal_expired`, `stale_preview`, `rule_revision_changed`, `duplicate_exception`, `not_active`, `unknown_rule`) and AI 402 reasons (`insufficient_budget`, `price_unknown`) into next steps. Client-side codes: `network_error`, `http_error`, `invalid_response`, `aborted`, `token_in_url_refused`, `approval_boundary`. |
+| `ui/src/lib/v1/validate.ts` | Small runtime validator. Objects keep only declared keys, so new backend fields are ignored. Renamed or mistyped fields and unknown enum values become `invalid_response` with the JSON path. |
+| `ui/src/lib/v1/types.ts` | Runtime checks plus inferred TS types for every foundation, AI, intel, rules and static shape. `analysisResult()` validates `analysis.result` per kind (Verdict, ChatAnswer, CompareSummary). |
+| `ui/src/lib/v1/api.ts` | One typed function per endpoint (§3). |
+| `ui/src/lib/v1/sse.ts`, `jobs.ts` | Fetch-streaming SSE parser and `followJob`: `X-Token` + `Last-Event-ID`; falls back to `?after=` polling on a 429 stream cap, a non-SSE answer or dropped streams; seq de-dup; final `GET /jobs/:id`. |
+| `ui/src/lib/v1/approvals.ts` | The approval boundary (§4). |
+| `ui/src/lib/v1/present.ts` | Pure display logic: cost, tokens and time (unknown stays "unknown"); the budget/retry rule; redaction-placeholder segmentation (raw `<user>` and JSON-escaped `\u003cuser\u003e`); `aiContextDigest` (§2 Overview); intel cache state; public-indicator extraction; provider-link policy. |
+| `ui/src/features/**` | Screens, the shared kit, and typed fixtures under `**/__fixtures__/`. |
 
 ## 2. Screens
 
-Navigation gains **Investigations**, **Audit log** and **Settings** (below Exclusions, separated). These three use the
-full width (the live Inspector column is hidden there); all existing views and the Inspector behave as before.
+The nav has Investigations, Audit log and Settings below Exclusions. These three use the full width; the live
+Inspector is hidden there. Existing views and the Inspector are unchanged apart from the Explain buttons.
 
-### Explain entry points (existing views)
-- Inspector → process: **Explain process**; connection: **Explain connection**; scan-module finding rows: Explain icon next
-  to the existing exclude icon. Scans table output: Explain icon on flagged, non-excluded rows next to "Exclude this row".
-  Severity badges, exclusion buttons and their behaviour are unchanged.
-- Click → `POST /investigations {target}` → opens the Investigations view with that investigation's drawer.
-  Targets: process `{type:"process", pid, start?}` (start = WMI creation time when known), connection
-  `{type:"connection", pid, proto (lower-cased tcp|udp), la, lp, ra?, rp}`, finding `{type:"finding", module, key}` where
-  key = flag text (text modules) or row key (table modules). Over-long keys (>1000) / invalid module ids are refused
-  client-side with a reason. 404 → "item is gone" dialog.
+### Explain entry points
+Explain buttons sit on Inspector processes and connections, on scan-module finding rows, and on flagged table rows in
+Scans. Each calls `POST /investigations {target}` and opens the drawer.
+- Targets:
+  - process: `{type:"process", pid, start?}`
+  - connection: `{type:"connection", pid, proto (lower-cased), la, lp, ra?, rp}`
+  - finding: `{type:"finding", module, key}`
+- A 404 answer opens an "item is gone" dialog.
 
-### Investigations view
-- List: `GET /investigations?status=&target_type=&limit=50&offset=` with state/target filters, server pagination, reload.
-  Columns: rule severity (legacy badge), target label, type, review state, created.
-- Drawer (resizable: drag the left edge or focus it and use ←/→, Shift for larger steps, Home/End; full-screen overlay
-  below the `lg` breakpoint). Header: label, copyable id, snapshot/updated time, reload, close. Review state select and
-  notes (`POST /investigations/:id {status|notes, expected_revision}`; 409 shown).
-- Tabs: Overview, Evidence, Research, Static, Behavior*, Timeline*, Rules, History*. (*) disabled content with
-  "Available after advanced analysis integration." Visited job-running tabs stay mounted so a running job keeps its view.
+### Investigations view and drawer
+The list calls `GET /investigations?status=&target_type=&limit=50&offset=`. The drawer can be resized by pointer or
+keyboard; review state and notes post `POST /investigations/:id {…, expected_revision}`. Tabs: Overview, Evidence,
+Research, Static, Rules, plus Behavior, Timeline and History, which are disabled with "Available after advanced
+analysis integration."
 
-**Overview**: rule severity card (deterministic flags, excluded flags struck through, source string) shown separately
-from the **AI second opinion** card (qualitative verdict label + confidence word, summary, claims with stance and
-evidence links, contrary evidence, unknowns, recommendations, model proposal (inert), model/provider/prompt version,
-cached flag, usage, evidence digest, freshness tag `current|stale|freshness unknown`). Evidence completeness lists which
-evidence families exist (snapshot/static/intel/AI/rules) and counts per trust class — no percentage. Jobs for the
-investigation. **Ask for an AI explanation** panel (see job UX). Uses `GET /investigations/:id`,
-`GET /investigations/:id/evidence` (pages of 200, up to 1000), `GET /jobs?investigation_id=` → `GET /analysis/:id` for
-`result_refs` of kind `analysis`.
+**Overview**
+- Rule severity card: deterministic flags; excluded flags are struck through.
+- AI second opinion card, shown separately:
+  - Source: the latest `ai.explain` analysis that has a result, from `GET /analysis?investigation_id=` (all AI kinds, newest first).
+  - Shows the verdict label and confidence word, claims with evidence links, contrary evidence, unknowns, recommendations and the inert model proposal.
+  - Metadata: model, provider, mode, prompt version, cached state (`cache_source_id`), usage (estimated flag, attempts), transfer (sent, redacted, approval id), `failure` and `validation.rejected`.
+  - A newer failed run is listed with its `failure.code`.
+- Freshness tag (`current | stale | freshness unknown`):
+  - `aiContextDigest` recomputes the analysis's mode digest from the loaded evidence, exactly like `ContextBuilder.build`: current non-`ai.*`/`deep.*` rows, observation-first then `(created_at, id)`, capped at 15 (quick) or 40 (deep), then sha256 of canonical sorted `[[id, digest]]`.
+  - The result is compared with `analysis.evidence_digest`; a test checks this against the captured real analysis.
+- Evidence completeness: which evidence families exist and counts per trust class. No percentage.
+- Ask the AI panel with three tabs: Explain, Ask about the evidence (chat), Compare models.
+- Jobs list from `GET /jobs?investigation_id=`.
 
-**Evidence**: trust-class counts; contradictory evidence (verdict `contradicts` claims, `contrary_evidence`, any
-evidence `data.contradictions`); unknowns (verdict unknowns + `missing_fields`); filter by text/trust class; superseded
-toggle. Each card: kind, trust class, source, observed/collected time, provenance tool+version, model/provider (AI rows),
-digest, id, supersedes/superseded-by, decoded process/connection snapshot fields (all copyable text), legacy flags,
-cache freshness (`fetched_at`/`expires_at`/`stale`), citations (`data.sources[]`/`data.source_ids[]`), verdict for `ai.*`
-rows (validated; invalid model output is not rendered as a verdict), limitations, raw JSON (escaped, capped at 20 000
-chars). Evidence references in verdicts jump to and focus the cited card; references to evidence outside the
-investigation are flagged. Renders 50 cards at a time ("show more").
+**Evidence**
+- Trust-class counts.
+- Contradictory evidence:
+  - From the verdict: `contradicts` claims and `contrary_evidence`.
+  - From intel: `data.contradictions`, shown as "flagged by X; not flagged by Y".
+- Unknowns: verdict unknowns plus `missing_fields`.
+- Each card shows provenance, trust class, digest and supersedes links, plus a kind-specific section:
+  - `observation.*`: snapshot fields as copyable text.
+  - `intel.reputation`: indicator and per-provider `results[]` (status, assessment, cache freshness, error), then citations from `data.sources[]`.
+  - `ai.interpretation`: verdict, confidence, summary, model/provider, locality, cited evidence and an on-demand full analysis (`GET /analysis/:id`).
+- Raw JSON is escaped and capped. Cards render 50 at a time.
 
-**Research** (intel): indicators extracted from current evidence — only 64-hex `sha256`, public IPv4/IPv6 (`ra`/`ip`
-keys) and host names (`host`/`domain` keys, not `.local/.lan/...`); paths/command lines/user names/private addresses are
-never offered. Providers from `GET /intelligence/providers` (enabled + configured, filtered by indicator type). Outbound
-off → explained notice, button disabled. Review dialog lists the exact values and providers → on confirm
-`POST /approvals {action:"intel.lookup", target:{investigation_id}, params:{indicators:[{type,value}], providers:[sorted ids]}, confirm:true}`
-→ `POST /analysis/research {investigation_id, indicators, providers, force_refresh, approval_id}` → job → research id
-from `result_refs` (kind `research` or `intel.research`) or `job.result.research_id` → `GET /analysis/research/:id`
-table (status per item incl. `rate_limited`/`unconfigured`/`error`, cache state, fetched time, summary as escaped JSON,
-sources on demand via `GET /intelligence/sources/:id`), contradictions, limitations.
+**AI operations** share one flow (`RunFlow`):
+1. Local-only by default. Pick provider, model and depth.
+2. Token and cost budget. Missing fields are omitted; the server normalizes them to null.
+3. **Estimate** calls `POST /analysis/estimate` with `operation` set to:
+   - `explain`
+   - `chat` + `message`
+   - `compare` + `targets` (no `provider_id`)
+4. The estimate shows:
+   - locality (local, cloud or mixed)
+   - tokens per attempt and the worst case
+   - cost (`unknown` when `price_known` is false), with the worst case
+   - time, or `unknown (seconds_basis)`
+   - cache hit ("nothing is sent")
+   - `unavailable_fields`
+   - the exact `transfer_preview`: digest, redacted flag, fields sent and redacted, verbatim text with placeholders marked, truncation note
+5. Blocked, with the reason shown, when the server says `available:false` or `budget.ok:false`, when a non-local run lacks `approval_request` or `transfer_preview`, or when the run would exceed the client budget.
+6. Local runs (or cache hits): **Run locally** / **Use cached result**, with no approval.
+7. Cloud runs: **Review and send…** opens a dialog with the estimate, the full preview and the raw approval request, plus an acknowledgement checkbox. On confirm:
+   - `POST /approvals` with **`estimate.approval_request` verbatim**.
+   - Then explain, chat or compare with provider, model, mode, budget (and message or targets) taken from that request's `params`, plus `approval_id`.
+8. The job is followed with cancel. Retry needs a new estimate (and, for cloud, a new approval) and must fit the remaining budget. Estimates expire after 5 minutes or on any input change.
 
-**Static**: path prefilled from the snapshot record (`data.record.path`), editable; other paths in evidence offered;
-artifact ids found in evidence (`data.artifact_id`, `data.target.artifact_id`, `data.artifact.id`) preselected.
-`POST /artifacts {path}` → `GET /artifacts/:id` → `GET /artifacts/:id/static` (404 = not analyzed yet) →
-"Run static analysis" `POST /analysis/static {artifact_id, level:"basic", investigation_id}` → job. Result tabs:
-Overview (format, signature, packing, PE headers, sections table with entropy), Imports (`?offset&limit=100&q`),
-Strings (`?offset&limit=100&q&kind`, values are copyable text, never opened), Capabilities (client filter; basis and
-confidence shown, "imported ≠ used").
+**Chat:** `GET /investigations/:id/chat`; `POST /investigations/:id/chat {message, provider_id, model?, mode?, budget?, approval_id?}`.
+User text is plain text. An assistant `answer` is shown only if it validates as `{answer, evidence_refs, unknowns}`.
+Evidence refs link to evidence cards, unknowns are listed, and failed or invalid answers say so.
 
-**Rules**: model-suggested proposal from the latest verdict shown inert with **Submit for review**
-(`POST /rule-proposals {proposal, source:{kind:"model", analysis_id}}`, user click only). Proposals from
-`GET /rule-proposals?limit=200` filtered to those citing this investigation's evidence (toggle shows all). Per proposal:
-status (open proposals past `expires_at` show as expired and lose their actions), validation errors, **Preview effect**
-(`POST /rule-proposals/:id/preview` → affected current/historical counts, examples, before/after semantics, rule
-revision, preview expiry, limitations), **Accept…** only after a preview, in a dialog with acknowledgement checkbox →
-`POST /approvals {action:"rules.accept", target:{proposal_id}, params:{preview_id}, confirm:true}` →
-`POST /rule-proposals/:id/accept {approval_id, preview_id}`. **Reject…** with optional reason
-(`POST /rule-proposals/:id/reject {reason}`). Exceptions (`GET /rule-exceptions`) with **Roll back…** dialog →
-`POST /approvals {action:"rules.rollback", target:{exception_id}, params:{}, confirm:true}` → `POST /rules/:id/rollback {approval_id}`.
-Nothing is submitted, previewed or accepted on drawer open or on receiving a model response.
+**Compare:** pick 2–4 models (per-provider model choice); a per-target estimate table; then
+`POST /analysis/compare-models {investigation_id, targets, mode, budget?, approval_id?}`. Each model's analysis is
+shown in its own column with verdict, confidence, summary and recommendation kinds. Below come the `disagreements`
+values per model and the `failed` targets, plus the agreement tag and the server note. Nothing is averaged. The latest
+comparison loads from the `ai.compare` analysis.
 
-### AI explanation job UX (Overview panel)
-1. `GET /providers`; **Local models only** on by default (cloud providers hidden until switched off). Provider, model
-   (list from `models`, free text when `models` is null), depth (quick/deep), token and cost budgets.
-2. **Estimate** → `POST /analysis/estimate {investigation_id, provider_id, model, mode}`. Shows where it runs
-   (local/cloud wording + icon), tokens in/out, cost (`unknown` when `price_known` false), time (`unknown` when null),
-   whether approval is required, and the exact redacted transfer preview (digest, bytes, lines, redaction-mark count,
-   fields sent/redacted, verbatim text with `<user>`-style placeholders highlighted, copy button). Changing
-   provider/model/mode invalidates the estimate; estimates older than 5 minutes must be redone.
-3. Local: **Run locally** → `POST /analysis/explain {investigation_id, provider_id, model, budget}` (no approval_id).
-   Cloud (or `requires_approval`): requires a budget and a transfer preview; **Review and send…** dialog repeats
-   destination host, model, budget, estimate and the full preview, requires a ticked acknowledgement, then
-   `POST /approvals {action: estimate.approval_action ?? "ai.cloud_transfer", target:{investigation_id}, params:{provider_id, model, budget, payload_digest}, confirm:true}`
-   → `POST /analysis/explain {…, approval_id}`.
-4. Job: state tag, stage list, determinate bar only for a measured fraction, otherwise "not measurable"; live vs
-   polling label; Cancel (`POST /jobs/:id/cancel`, shows `cancel_requested`); partial/failed/blocked/interrupted with
-   error code+message; late-result note; log.
-5. Retry: only via a fresh estimate (and, for cloud, a new single-use approval), and only if the run fits the budget
-   after counting usage of earlier runs in this panel (analysis `usage`; runs without a result count their estimate,
-   cost unknown for cloud). A cost cap with unknown pricing is never treated as satisfied.
+**Research (intel)**
+1. Indicators are extracted from evidence: 64-hex sha256, public IPs, host names, and intel `indicator` objects. Private addresses, paths and user data are never offered.
+2. Providers come from `GET /intelligence/providers`: enabled, configured and available; `general_search` (locality `none`) is excluded.
+3. **Review lookup…** calls `POST /analysis/research` without `approval_id`.
+   - If only local or cached lookups apply, the job starts.
+   - Otherwise the server answers 403 `approval_required` and sends nothing. The dialog shows its **`details.preview` verbatim**: requests with method, URL, host, sent value and header names; local lookups; not sent with reasons; never sent; redirects; raw JSON.
+4. On confirm: `POST /approvals {action, target, params}` from those details, then the same research body with `approval_id`.
+5. The 202 `research_id` loads `GET /analysis/research/:id`. Item status covers `unsupported`, `cached_status`, `cache_fallback`, `retry_after_s` and the item error. Contradictions are listed and sources load on demand. A 503 when outbound is off is shown as the server's error.
 
-### Settings view
-- Network: `network.outbound_enabled` switch (default off) with explanation; enabling asks for confirmation;
-  `POST /settings {key, value, expected_revision}`.
-- AI providers: table (`GET /providers`), add/edit dialog → `POST /providers {id?, name, kind:"openai_compatible", endpoint?, enabled, default_model, pricing:{input_per_mtok, output_per_mtok, currency:"USD"}, limits:{timeout_s, max_output_tokens}, api_key?}`
-  (`endpoint` omitted on edit when left blank; `api_key` only sent when typed, password field, cleared after submit,
-  never stored in browser storage), delete with confirmation (`POST /providers/:id/delete`), **Test**
-  (`POST /providers/:id/test` → job), **Find models** (`GET /providers/:id/models` → 202 job).
-- Intelligence providers: table, configure dialog → `POST /intelligence/providers/:id/config {enabled, api_key?}`.
-- Static tools: `GET /tools`, set path `POST /tools/:id/config {path}`, check `POST /tools/:id/test` → job.
-- Capabilities: `GET /features` (feature flags and action policy, incl. disabled/locked reasons).
-- A feature list endpoint answering 404 renders "package not installed"; `feature_unavailable` renders its reason.
+**Static (static.md)**
+1. Register the file: `POST /artifacts {path}`. The path is prefilled from the snapshot or evidence `artifact_id`.
+2. Run: `POST /analysis/static {artifact_id, level: basic|advanced, investigation_id}`. Disabled while the artifact is not `valid`.
+3. `GET /artifacts/:id/static` (404 means not analysed yet) feeds the Overview, which shows:
+   - status `completed|partial|malformed|unsupported|failed` with an explanation, `cached`, the parse `error` and an `artifact_status` warning
+   - file size and entropy
+   - signature status (`error` = unknown, not clean), type, signer, message and observed time, with the signature `limitations` right next to it
+   - packing (suspected, confidence, reasons), with its `limitations` next to it
+   - `install_time_estimate` (value, confidence, basis), with its `limitations` next to it
+   - PE facts (timestamp labelled "not a build or install date"), version info and manifest as untrusted text, PDB path as text
+   - indicators as plain copyable text with `scope`; sections table; anomalies; per-tool runs with findings as escaped JSON
+4. Imports: `?q`, paginated, with delay-load.
+5. Strings: `?q&kind&encoding`, paginated. Values are copyable text; `offset: null` shows as "recovered".
+6. Capabilities: `?category`, paginated, with basis, confidence and source.
 
-### Audit log view
-`GET /audit?category=&action=&limit=50&offset=` newest first; category select, exact action filter, details (escaped
-JSON) per row, ids copyable.
+**Rules (rules.md)**
+- Proposals: `GET /rule-proposals?investigation_id=` (server filter), or all.
+- Each card shows:
+  - the stored proposal (ledger shape, or raw JSON for unsupported predicates)
+  - `rule` (description, identity, exceptable)
+  - `verification` (verified, method, label, time)
+  - `semantics.before/after`, validation errors, decision, limitations
+- Unsupported proposals can only be rejected; expired ones lose their actions.
+- Preview: `POST /rule-proposals/:id/preview` shows affected current and historical counts, plus `already_excluded`, `unverifiable` and `not_matching` per phase, example tables (affected and unverifiable), semantics, rule revision and preview expiry.
+- Accept is enabled only after a preview, in a dialog with an acknowledgement:
+  - `POST /approvals {action:"rules.accept", target:{proposal_id}, params:{preview_id}, confirm:true}`
+  - then `POST /rule-proposals/:id/accept {approval_id, preview_id}` → `{proposal, exception}`
+- Reject: `POST /rule-proposals/:id/reject {reason?}`.
+- Exceptions: `GET /rule-exceptions` shows match, type and severity, effective flag, expiry, end reason and limitations. Roll back with:
+  - `POST /approvals {action:"rules.rollback", target:{exception_id}, params:{}, confirm:true}`
+  - then `POST /rules/:id/rollback {approval_id}` → `{exception}`
+- Model suggestion: submitted only by click, with `POST /rule-proposals {proposal, source:{kind:"model", analysis_id}, investigation_id}`. The button shows "Already submitted" once a proposal with that `analysis_id` exists.
+- 409 and 422 answers show the reason text and each `details.errors[]` code and message (e.g. `rule_not_exceptable` with the rule's reason).
 
-## 3. Endpoint → function map
+### Settings
+- **Network:** `network.outbound_enabled` switch, default off, confirm on enable.
+- **AI providers:**
+  - Table with locality, endpoint host (full endpoint on hover), price (or "unknown"), key state and provider `limitations`.
+  - Add/edit dialog sends `POST /providers {id?, name, endpoint?, default_model, timeout_s?, max_output_tokens?, pricing:{input_per_mtok, output_per_mtok, currency:"USD"}, enabled, json_mode, api_key? | clear_api_key?}`. There is no `kind` or `locality`. Client checks match the server ranges. `notes` from the answer are shown, e.g. a key removed after an origin change.
+  - Delete; Test (`ai.test` result: ok, reason, latency, models listed); Find models (`ai.models` result).
+- **AI usage:** `GET /usage?since=` totals and rows. Cost is "unknown" or "+ unknown" when not complete.
+- **Intelligence providers:** sends-to host, state (available, configured), key requirement, cache TTL, `reason`. Configure with `POST /intelligence/providers/:id/config {enabled, api_key? | clear_api_key?}`; the key is 8–512 printable characters, checked client-side.
+- **Static tools:**
+  - `GET /tools` shows status (unconfigured, configured, ok, error, changed, missing, each explained), version, path, sha256 prefix, checked time, description and limitations.
+  - Set or change: `POST /tools/:id/config {path}`, or `{path, rules_dir}` for YARA. The UI warns early when the file is not an `.exe` named with the tool's prefix. Remove: `{path: null}`.
+  - Check version: `POST /tools/:id/test`. Server path errors show their `details.errors[0].code`.
+- **Capabilities:** `GET /features`.
 
-| Function (`lib/v1/api.ts`) | Call | Response check | Owner / status |
+### Audit log
+`GET /audit?category=&action=&limit=50&offset=`.
+
+## 3. Endpoint → function map (status after pass 1b)
+
+| Function (`lib/v1/api.ts`, `approvals.ts`) | Call | Validator | Status |
 |---|---|---|---|
-| `getFeatures` | `GET /features` | `features` | foundation, merged |
-| `getSettings` / `setSetting` | `GET`/`POST /settings` | `settings` / `settingSet` | foundation, merged |
-| `listInvestigations` / `getInvestigation` / `createInvestigation` / `updateInvestigation` | `/investigations…` | `paged(investigation)` / `investigation` | foundation, merged |
-| `listEvidence` | `GET /investigations/:id/evidence` | `paged(evidence)` | foundation, merged |
-| `listJobs` / `getJob` / `cancelJob` | `/jobs…` | `paged(job)` / `job` | foundation, merged |
-| `followJob` | `GET /jobs/:id/events` (SSE, polling) | `jobEvent` / `jobEventsPage` | foundation, merged |
-| `issueApproval` | `POST /approvals` | `{approval}` | foundation, merged (binders: feature owners) |
-| `listAudit` | `GET /audit` | `paged(auditEvent)` | foundation, merged |
-| `registerArtifact` / `getArtifact` | `/artifacts…` | `artifact` | foundation, merged |
-| `listProviders` / `saveProvider` / `deleteProvider` / `testProvider` / `discoverModels` | `/providers…` | `items(aiProvider)` / `aiProvider` / any / `accepted` | Agent 2, **fixture-only until merge** |
-| `estimateAnalysis` / `explain` / `getAnalysis` | `/analysis/estimate`, `/analysis/explain`, `/analysis/:id` | `{estimate}` / `accepted` / `analysis` | Agent 2, **fixture-only** |
-| `listIntelProviders` / `configureIntelProvider` / `startResearch` / `getResearch` / `getIntelSource` | `/intelligence/…`, `/analysis/research…` | see types | Agent 3, **fixture-only** |
-| `startStatic` / `getStatic` / `listStrings` / `listImports` / `listCapabilities` / `listTools` / `configureTool` / `testTool` | `/analysis/static`, `/artifacts/:id/…`, `/tools…` | see types | Agent 4, **fixture-only** |
-| `listProposals` / `submitProposal` / `previewProposal` / `rejectProposal` / `listRuleExceptions` / `acceptProposal` / `rollbackException` | `/rule-proposals…`, `/rule-exceptions`, `/rules/:id/rollback` | see types | Agent 5, **fixture-only** |
+| `getFeatures`, `getSettings`, `setSetting` | `/features`, `/settings` | `features`, `settings`, `settingSet` | real, captured |
+| investigations, evidence, jobs, audit, artifacts | foundation routes | see types | real, captured |
+| `listProviders`, `saveProvider`, `deleteProvider`, `testProvider`, `discoverModels` | `/providers…` | `items(aiProvider)`, `aiProvider`, `{id, deleted}`, `accepted` | real, captured |
+| `estimateAnalysis` | `POST /analysis/estimate` | `{estimate}` (incl. compare `targets`) | real, captured (local, cloud, chat, compare) |
+| `explain`, `postChat`, `listChat`, `compareModels` | explain/chat/compare | `accepted`, `chatAccepted`, `paged(chatMessage)` | real, captured |
+| `getAnalysis`, `listAnalyses`, `getUsage` | `/analysis/:id`, `/analysis`, `/usage` | `analysis`, `paged(analysis)`, `usage` | real, captured |
+| `listIntelProviders`, `configureIntelProvider` | `/intelligence/providers…` | `items(intelProvider)`, `intelProvider` | real, captured |
+| `startResearch`, `getResearch`, `getIntelSource` | `/analysis/research…`, `/intelligence/sources/:id` | `researchAccepted`, `research`, `intelSource` | real, captured (incl. 403 preview) |
+| `startStatic`, `getStatic`, `listStrings`, `listImports`, `listCapabilities` | static routes | `accepted`, `staticResult`, `paged(...)` | real, captured (PE + unsupported file) |
+| `listTools`, `configureTool`, `testTool` | `/tools…` | `paged(tool)`, `tool`, `accepted` | real, captured (list, get, 422 config, 503 test) |
+| `listProposals`, `submitProposal`, `previewProposal`, `rejectProposal`, `listRuleExceptions` | rules routes | `paged(proposalRecord)`, `proposalRecord`, `{preview}`, `paged(ruleException)` | real, captured |
+| `acceptProposal`, `rollbackException` (approvals.ts) | accept / rollback | `{proposal, exception}`, `{exception}` | real, captured |
+| `issueApproval` | `POST /approvals` | `{approval}` | real, captured for all four actions |
 
-Feature-package lists use `items(...)`: `{items:[…], page?}` (page tolerated missing). Accept/rollback/delete/config
-success bodies are not pinned by the ledger, so any JSON object is accepted.
-
-Example (sanitized) — `GET /api/v1/investigations?status=open&limit=50` with `X-Token: <token>`:
-```json
-{"items": [{"schema_version": 1, "id": "inv_0190a0b0c0d0e0f00112233445566", "target": {"type": "process", "id": "proc:4242:2026-01-01T00:00:00", "label": "fixture-sample.exe (PID 4242)"},
-  "status": "open", "notes": "", "revision": 1, "snapshot_evidence_id": "ev_0190a0b0c0d0e0f0aabbccddeeff00",
-  "rule_severity": {"level": 1, "severity": "low", "flags": [["low", "Unsigned binary"]], "excluded": null, "excluded_flags": [], "source": "legacy deterministic rules"},
-  "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z", "limitations": ["…"]}],
- "page": {"limit": 50, "offset": 0, "total": 1}}
-```
-A response with e.g. `"rule_severity": {"level": "high", …}` is shown as
+Example: a response with `"rule_severity": {"level": "high", …}` is shown as
 `Unexpected response — $.rule_severity.level: expected integer, got string` with the request id.
 
-## 4. Assumptions the backend owners should confirm
+## 4. Pass-1 assumptions: confirmed or changed
 
-| Item | UI assumption |
-|---|---|
-| `ai.cloud_transfer` binder | target `{investigation_id}`, params `{provider_id, model, budget, payload_digest}` |
-| `intel.lookup` binder | target `{investigation_id}`, params `{indicators:[{type,value}], providers:[sorted ids]}` |
-| `rules.accept` / `rules.rollback` binders | target `{proposal_id}` + params `{preview_id}`; target `{exception_id}` + params `{}` |
-| `POST /providers` body | fields listed in §2 Settings (`endpoint` = base URL; locality derived by the server) |
-| AI analyses discovery | explain jobs are submitted with `investigation_id` and add `result_refs` kind `analysis` |
-| `ai.*` evidence data | verdict at `data.result` or `data.verdict` (or `data` itself); `data.model`, `data.provider_id` |
-| Research id | job `result_refs` kind `research`/`intel.research`, or `job.result.research_id` |
-| Intel evidence citations | `data.sources[{url,title,provider,retrieved_at}]` and/or `data.source_ids[]` |
-| `GET /rule-exceptions` item | `{id, proposal_id?, rule_id?, status ("active" enables rollback), created_at?, expires_at?, rolled_back_at?}` |
+| Item | Pass 1 | Pass 1b (verified against code and captured responses) |
+|---|---|---|
+| `ai.cloud_transfer` approval | UI built `params {provider_id, model, budget, payload_digest}` | **Changed.** UI sends `estimate.approval_request` verbatim (`params {operation, provider_id, model, mode, budget[, message \| targets]}`, strict schema; no `payload_digest`). Explain/chat/compare take provider, model, mode and budget (and message or targets) from those params, plus `approval_id`. |
+| `intel.lookup` approval | UI built `{investigation_id}` + `{indicators, providers}` | **Changed.** Shape confirmed (`service.py` `_target`/`bind`), but the UI now takes `action/target/params` from the research 403 `approval_required` details and shows `details.preview` verbatim. |
+| `rules.accept` / `rules.rollback` | `{proposal_id}`+`{preview_id}` / `{exception_id}`+`{}` | **Confirmed** (rules.md §2, captured accept and rollback). |
+| `POST /providers` body | `kind`, nested `limits` | **Changed.** No `kind`/`locality` (422); top-level `timeout_s`, `max_output_tokens`; `json_mode`, `clear_api_key`; response `notes`. |
+| AI analyses discovery | job `result_refs` | **Changed.** Uses `GET /analysis?investigation_id=` (all AI kinds). |
+| `ai.*` evidence data | verdict in `data.result` | **Changed.** `data {analysis_id, status, verdict, confidence, summary, provider_id, model, locality, evidence_digest, evidence_refs}`; the full verdict is fetched from `GET /analysis/:id`. |
+| Analysis freshness | bundle digest of all evidence | **Changed.** Replicates the AI context digest (mode-capped, excludes `ai.*`/`deep.*`); verified against a captured analysis. |
+| Research id | result ref `research` or `job.result.research_id` | **Changed.** 202 body `research_id` (result ref `research` also confirmed). |
+| Intel evidence citations | `data.sources[]`/`source_ids[]` | **Confirmed** `data.sources[]`; also renders `data.results[]` and `data.contradictions[]` (object shape). |
+| Intel provider shape | ledger fields | **Changed.** Adds `locality`, `endpoint_host`, `requires_credential`, `available`, `reason`, `ttl_by_type`; `indicator_types` may include `text`. |
+| Rule proposal record | `revision:int`, ledger `proposal` | **Changed.** `revision` is a digest string; `proposal` is opaque for unsupported types; adds `verification`, `rule`, `semantics`, `decision`, `type`, `limitations`. |
+| Rule preview | `{current, historical, examples}` | **Changed.** Adds per-phase `already_excluded`, `unverifiable`, `not_matching`, `unverifiable_examples`; typed examples. |
+| `GET /rule-exceptions` item | loose | **Changed.** Full Exception shape (`match`, `effective`, `ended_at`, `end_reason`, …), paged. |
+| Static result | ledger §8 | **Changed.** Status enum `completed\|partial\|malformed\|unsupported\|failed`; adds `file`, `file_times.install_time_estimate`, packing `confidence`/`limitations`, signature details, `indicators`, `error`, `tools[]` run objects; strings `offset` may be null plus `length`/`truncated`; imports `delay_load`; capabilities paged with `source`. |
+| Static tools | `{id, name, configured, available, version, status, reason}`; config `{path}` | **Changed.** Adds `path`, `sha256`, `requires_rules`, `rules_dir`, `description`, timestamps, limitations; config `{path \| null, rules_dir?}` returns the tool. |
 
-## 5. Security properties (tested where marked ✓)
-- Token only in `X-Token`; URLs with token-like params or the token value are refused before sending ✓.
-- No `dangerouslySetInnerHTML`, no raw HTML; untrusted values are React text ✓ (markup in fixtures renders escaped).
-- Only https provider pages without credentials/IP hosts become links, always `target=_blank rel="noreferrer noopener"` ✓;
-  extracted URLs, `javascript:` and http URLs are copyable text ✓. No images/iframes/scripts from data ✓.
-- Approvals are requested only from a dialog confirm handler holding a `UserConfirmation` ✓; cloud explain always needs
-  an approval even if the estimate says otherwise ✓; accept requires preview + confirmation + `rules.accept` approval ✓.
-- API keys: password inputs in component state only, sent once, cleared, never in local/session storage.
-- No periodic external requests; the UI only calls same-origin `/api/v1` and only on user action (lists load on view open).
-- Fixtures: only under `**/__fixtures__/`; production bundle contains none (checked by grepping `dist/`).
+## 5. Verification against the real backends
+- A throwaway script (since deleted) drove `AppEnv(packages=DEFAULT_PACKAGES)`: static, intel, AI, rules. It used a fake OpenAI-compatible provider transport, a fake intel transport, a fake credential protector, a fake signature runner and a synthetic PE from `tests/staticanalysis/pegen.py`. It made 68 requests across every route above, including the error paths: AI 403 `approval_required`, intel 403 with preview, rules 403/409/422, static 404/422/503.
+- The responses were scrubbed of host-specific paths and names and saved as `ui/src/features/__fixtures__/captured/contract.ts`. `features/contract.test.ts` checks:
+  - every success response against the matching client validator
+  - every error answer parses into the typed envelope with an actionable reason
+  - the doc examples (`__fixtures__/captured/docs-examples.ts`) also pass
+- `approvals.test.ts` checks that the captured `approval_request` objects are what the UI posts.
+- `present.test.ts` checks that `aiContextDigest` reproduces the captured analysis's `evidence_digest`.
 
-## 6. Dev fixture mode
-`vite` dev server with `?fixtures` in the URL (`import.meta.env.DEV` guard; the branch and the fixture modules are
-removed from production builds). AI, intel, static and rules endpoints are answered with synthetic data and a banner
-says so; foundation calls are forwarded unchanged through the Vite proxy (`/api` → `127.0.0.1:8765`). The dev
-`index.html` carries the `__TOKEN__` placeholder, so those forwarded calls show `unauthorized` unless the lead serves a
-real token and sets `SENTINEL_DEV_ORIGIN` (foundation §5); the fixture-answered screens work either way.
+## 6. Security properties (tested where marked ✓)
+- Token only in `X-Token`; URLs carrying credentials are refused ✓.
+- No raw HTML. Untrusted values (sample strings, provider text, model output, previews) are React text ✓.
+- Only https provider pages without credentials or IP hosts become links (`noreferrer noopener`) ✓. Indicators, strings, previews and intel request URLs are text ✓.
+- Approvals are requested only from a confirm handler ✓. For AI and intel, the server-prepared approval input is used verbatim ✓. A cloud run without an `approval_request` cannot be sent ✓. Rule accept requires a preview, a confirmation and a `rules.accept` approval ✓.
+- API keys live only in dialog state, are sent once and cleared, and are never stored in the browser.
+- Fixtures live only under `**/__fixtures__/` and are absent from the production bundle (grep of `dist/` = 0).
 
-## 7. Limitations (pass 1)
-- Behavior, Timeline, History tabs and the deep function viewer, reference comparison and sandbox lab are pass 2.
-- Chat (`/investigations/:id/chat`), compare-models and `/usage` are not wired yet.
-- Evidence beyond 1000 rows per investigation is not loaded (shown as "loaded the first N of M").
-- Job lists for an investigation read the newest 50 jobs to find analyses.
+## 7. Dev fixture mode
+Run the `vite` dev server with `?fixtures` in the URL. The `import.meta.env.DEV` guard removes this mode from
+production builds. AI, intel, rules and static endpoints are answered with the captured synthetic shapes and a banner
+says so. Foundation calls are forwarded through the Vite proxy; they need a real token and `SENTINEL_DEV_ORIGIN`.
+
+## 8. Limitations
+- Behavior, Timeline and History tabs, the deep function viewer, reference comparison and the sandbox lab are pass 2.
+- Evidence beyond 1000 rows per investigation is not loaded (shown as "loaded the first N of M"). The AI freshness tag is then "unknown".
+- Chat lists up to 200 messages; the analyses list reads the newest 50.
+- Static tool runs were only captured for unconfigured tools: no real capa, FLOSS, DIE or YARA exists here. Per-tool `findings` are rendered as escaped JSON, not as typed tables.

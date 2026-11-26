@@ -1,7 +1,7 @@
 /** Typed endpoint wrappers. Every call validates the response; see types.ts for the contract source of each shape. */
 import { v1, type V1Client } from "./client"
 import * as T from "./types"
-import { arr, bool, obj, str, unknownValue, withDefault } from "./validate"
+import { bool, obj, str } from "./validate"
 
 type Sig = { signal?: AbortSignal }
 type PageQ = { limit?: number; offset?: number }
@@ -138,20 +138,22 @@ export const startResearch = (req: ResearchRequest, client?: V1Client) => c(clie
 export const getResearch = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/analysis/research/${encodeURIComponent(id)}`, T.research, o)
 export const getIntelSource = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/intelligence/sources/${encodeURIComponent(id)}`, T.intelSource, o)
 
-// ---------------------------------------------------------------- static (Agent 4)
+// ---------------------------------------------------------------- static (Agent 4, docs/api/static.md)
 
 export const startStatic = (req: { artifact_id: string; level: "basic" | "advanced"; investigation_id?: string }, client?: V1Client) =>
   c(client).post("/analysis/static", req, T.accepted)
+/** Latest result in any status; 404 `not_found` when the artifact has never been analysed. */
 export const getStatic = (artifactId: string, o: Sig = {}, client?: V1Client) => c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/static`, T.staticResult, o)
-export const listStrings = (artifactId: string, q: PageQ & { q?: string; kind?: string }, o: Sig = {}, client?: V1Client) =>
-  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/strings`, T.items(T.staticString), { ...o, query: q })
+export const listStrings = (artifactId: string, q: PageQ & { q?: string; kind?: string; encoding?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/strings`, T.paged(T.staticString), { ...o, query: q })
 export const listImports = (artifactId: string, q: PageQ & { q?: string }, o: Sig = {}, client?: V1Client) =>
-  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/imports`, T.items(T.staticImport), { ...o, query: q })
-export const listCapabilities = (artifactId: string, o: Sig = {}, client?: V1Client) =>
-  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/capabilities`, obj({ items: arr(T.capability) }), o)
-export const listTools = (o: Sig = {}, client?: V1Client) => c(client).get("/tools", obj({ items: arr(T.tool) }), o)
-export const configureTool = (id: string, path: string, client?: V1Client) =>
-  c(client).post(`/tools/${encodeURIComponent(id)}/config`, { path }, withDefault(unknownValue, null))
+  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/imports`, T.paged(T.staticImport), { ...o, query: q })
+export const listCapabilities = (artifactId: string, q: PageQ & { category?: string; basis?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/capabilities`, T.paged(T.capability), { ...o, query: q })
+export const listTools = (o: Sig = {}, client?: V1Client) => c(client).get("/tools", T.paged(T.tool), o)
+/** `path: null` unconfigures; YARA also needs `rules_dir`. Paths are validated server-side (§4 codes). */
+export const configureTool = (id: string, body: { path: string | null; rules_dir?: string | null }, client?: V1Client) =>
+  c(client).post(`/tools/${encodeURIComponent(id)}/config`, body, T.tool)
 export const testTool = (id: string, client?: V1Client) => c(client).post(`/tools/${encodeURIComponent(id)}/test`, {}, T.accepted)
 
 // ---------------------------------------------------------------- rules (Agent 5, docs/api/rules.md)

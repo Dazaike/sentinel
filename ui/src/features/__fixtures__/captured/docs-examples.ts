@@ -1,4 +1,5 @@
-// JSON examples copied verbatim from the backend API docs (docs/api/ai.md, intel.md, rules.md). Examples the docs
+// JSON examples from the backend API docs (docs/api/ai.md, intel.md, rules.md, static.md): same keys and values, with
+// some long limitation lists shortened. Examples the docs
 // abbreviate with non-JSON placeholders (`{…}`) or partial objects are not included; the captured real responses
 // in contract.ts cover those shapes. SYNTHETIC documentation data; used only by tests.
 
@@ -172,4 +173,94 @@ export const rulesExceptionDoc = {
   created_at: "2026-01-01T00:00:00.000Z", expires_at: "2026-01-31T00:00:00.000Z", ended_at: null, end_reason: null,
   rollback_approval_id: null,
   limitations: ["Applies only where the item's file currently hashes to this exact SHA-256; a modified or replaced file re-enables the rule."],
+}
+
+/** docs/api/static.md §1.2 GET /artifacts/:id/static (limitation lists shortened) */
+export const staticResultDoc = {
+  schema_version: 1, id: "sta_01a215149750a8f1", artifact_id: "art_01a2151497159f0f",
+  sha256: "a152dcb1581d6725a3d6cffc8892bb8d4438c2ccb68a59d15b6b4ca7221416dd", level: "basic", status: "completed",
+  format: "pe", artifact_status: "valid", cached: false, result_id: "sres_01a21514974fcfbf",
+  file: { size: 4096, entropy: 2.4051 },
+  pe: {
+    pe_type: "PE32+", machine: "AMD64", machine_raw: 34404, arch: "x64",
+    timestamp: "2023-09-12T06:06:56Z", timestamp_raw: 1694498816, subsystem: "windows_gui", subsystem_raw: 2,
+    is_dll: false, characteristics: ["executable_image", "large_address_aware"],
+    dll_characteristics: ["high_entropy_va", "dynamic_base", "nx_compat", "terminal_server_aware"],
+    entry_point: 4096, entry_section: ".text", image_base: "0x0000000140000000", size_of_image: 16384,
+    size_of_headers: 1024, checksum: 0, linker_version: "14.0", os_version: "6.0", subsystem_version: "6.0",
+    section_count_declared: 3,
+    sections: [
+      { name: ".text", virtual_address: 4096, virtual_size: 16, raw_offset: 1024, raw_size: 512, entropy: 0.2112, characteristics: ["code", "execute", "read"], characteristics_raw: 1610612768 },
+      { name: ".rdata", virtual_address: 8192, virtual_size: 1324, raw_offset: 1536, raw_size: 1536, entropy: 3.8143, characteristics: ["initialized_data", "read"], characteristics_raw: 1073741888 },
+      { name: ".rsrc", virtual_address: 12288, virtual_size: 517, raw_offset: 3072, raw_size: 1024, entropy: 2.0173, characteristics: ["initialized_data", "read"], characteristics_raw: 1073741888 },
+    ],
+    import_count: 22, import_dll_count: 5, imports_truncated: false,
+    export_count: 0, export_count_declared: 0, export_name: null, exports: [], exports_truncated: false,
+    resources: {
+      count: 2, types: ["manifest", "version"], by_type: { manifest: 1, version: 1 }, total_size: 357,
+      version_info: { CompanyName: "Fixture\\u202eexe.txt", ProductName: "Fixture" },
+      manifest: { execution_level: "requireAdministrator", ui_access: false, auto_elevate: false },
+    },
+    overlay_size: 0, overlay: { offset: null, size: 0, certificate_bytes: 0, entropy: null },
+    tls: null, dotnet: false, certificate: null, debug: { pdb: null, entries: 0 }, anomalies: [],
+  },
+  signature: {
+    status: "unsigned", raw_status: "NotSigned", status_message: "fixture", signature_type: "none",
+    is_os_binary: false, signer: null, signer_certificate: null, timestamped: false, timestamper: null,
+    observed_at: "2026-11-25T23:40:00.719Z", tool: "Get-AuthenticodeSignature",
+    limitations: ["A valid signature identifies who signed the file; it is not evidence that the file is safe."],
+  },
+  file_times: {
+    modified: "2026-11-25T23:40:00.601Z", created: "2026-11-25T23:40:00.601Z",
+    install_time_estimate: {
+      value: "2026-11-25T23:40:00.601Z", confidence: "low", basis: "creation time of this file on the local NTFS volume",
+      provenance: { source: "filesystem", tool: "os.stat", tool_version: null, collected_at: "2026-11-25T23:40:00.720Z" },
+      limitations: ["It is when this copy appeared on disk, not when the program first ran."],
+    },
+  },
+  packing: { suspected: false, confidence: "low", reasons: [], limitations: ["Packing is not a malicious verdict."] },
+  imports_summary: { count: 22, dll_count: 5, truncated: false, dlls: [{ dll: "ADVAPI32.dll", count: 5 }] },
+  strings_summary: { stored: 46, seen: 46, truncated: false, by_kind: { url: 1, ip: 1, domain: 1, path: 1, registry: 1, plain: 41 }, by_encoding: { ascii: 37, utf16le: 9 }, min_length: 5, max_kept: 20000 },
+  indicators: [
+    { type: "url", value: "http://malware.example.invalid/payload.exe", count: 1, first_offset: 2601 },
+    { type: "ip", value: "198.51.100.77", count: 1, first_offset: 2780, scope: "private" },
+    { type: "domain", value: "beacon.example.com", count: 1, first_offset: 2802 },
+  ],
+  indicators_truncated: false, capability_count: 11, tools: [], error: null,
+  evidence_refs: ["ev_01a2151497502dc1", "ev_01a215149751d9f6", "ev_01a215149751f83c"],
+  investigation_id: "inv_01a2151497184fe9", job_id: "job_01a21514971be6bd",
+  limitations: ["Static analysis reads the file's bytes only; nothing was executed or loaded."],
+  provenance: { source: "sentinel.static", tool: "sentinel.staticanalysis", tool_version: "1.0.0", collected_at: "2026-11-25T23:40:00.700Z" },
+  analyzed_at: "2026-11-25T23:40:00.700Z", created_at: "2026-11-25T23:40:00.721Z",
+}
+
+/** docs/api/static.md §1.3 */
+export const staticStringsDoc = {
+  items: [{ offset: 2601, encoding: "ascii", kind: "url", value: "http://malware.example.invalid/payload.exe", length: 42, truncated: false }],
+  page: { limit: 3, offset: 0, total: 1 }, static_id: "sta_01a215149750a8f1", result_id: "sres_01a21514974fcfbf",
+}
+
+/** docs/api/static.md §1.4 */
+export const staticImportsDoc = {
+  items: [
+    { dll: "KERNEL32.dll", name: "GetModuleHandleW", ordinal: null, delay_load: false },
+    { dll: "WS2_32.dll", name: null, ordinal: 23, delay_load: false },
+    { dll: "SHELL32.dll", name: "ShellExecuteW", ordinal: null, delay_load: true },
+  ],
+  page: { limit: 3, offset: 0, total: 22 }, static_id: "sta_01a215149750a8f1", result_id: "sres_01a21514974fcfbf",
+}
+
+/** docs/api/static.md §1.6 (the "..." placeholder of the second item is omitted) */
+export const staticToolsDoc = {
+  items: [
+    {
+      id: "capa", name: "capa", description: "Mandiant capa: rule-based capability detection over disassembly.",
+      configured: true, available: true, version: "7.0.1", status: "ok", reason: null,
+      path: "C:\\Tools\\capa\\capa.exe", sha256: "5f1c…", requires_rules: false, rules_dir: null,
+      configured_at: "2026-11-25T10:00:00.000Z", checked_at: "2026-11-25T10:00:03.000Z",
+      limitations: ["Uses the rules bundled with the standalone capa.exe; output format may vary by version."],
+    },
+    { id: "yara", name: "YARA", configured: false, available: false, version: null, status: "unconfigured", reason: "not configured; set a local tool path with POST /tools/yara/config", requires_rules: true },
+  ],
+  page: { limit: 4, offset: 0, total: 4 },
 }
