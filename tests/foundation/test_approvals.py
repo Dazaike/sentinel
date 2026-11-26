@@ -170,7 +170,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertFalse(actions["intel.binary_upload"]["enabled"])
         self.assertTrue(actions["intel.binary_upload"]["locked"])
         self.assertTrue(actions["intel.lookup"]["has_binder"])
-        self.assertEqual(len(actions), 15)
+        from sentinel.foundation.policy import DEFAULT_ACTIONS
+        self.assertEqual(set(actions), set(DEFAULT_ACTIONS))
 
 
 if __name__ == "__main__":

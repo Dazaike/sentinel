@@ -308,7 +308,7 @@ Actions (LEDGER §7, `GET /features` -> `actions`): `ai.analyze_local` (no appro
 (disabled by default), `intel.lookup`, `intel.binary_upload` (**locked disabled**: cannot be enabled, bound or approved),
 `static.tool_run` (no approval), `rules.accept`, `rules.rollback`, `deep.decompile` (no approval), `deep.code_transfer`,
 `deep.reference_fetch`, `sandbox.start` (disabled until containment is verified), `sandbox.cleanup`,
-`history.baseline_approve`, `history.export_raw`.
+`history.baseline_approve`, `history.export_raw`, `history.storage_cleanup` (added by lead in Wave 2).
 
 Owner registration (in `init` or `register`):
 

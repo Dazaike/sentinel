@@ -82,7 +82,7 @@ Evidence is immutable (no UPDATE of data); corrections create a new row with `su
 
 ## 7. Action policy names (frozen; owners register binders)
 
-`ai.analyze_local` (no approval), `ai.cloud_transfer` (approval: redacted payload digest + provider/model + budget), `ai.binary_transfer` (approval; disabled by default), `intel.lookup` (approval: indicator set digest + providers), `intel.binary_upload` (**disabled**, no binder), `static.tool_run` (no approval; fixed local tools), `rules.accept`, `rules.rollback` (approval: proposal revision + preview id + rule revision), `deep.decompile` (no approval, local), `deep.code_transfer` (approval, exact selected functions digest), `deep.reference_fetch` (approval; official sources only), `sandbox.start`, `sandbox.cleanup` (approval; start disabled unless containment verified), `history.baseline_approve`, `history.export_raw` (approval).
+`ai.analyze_local` (no approval), `ai.cloud_transfer` (approval: redacted payload digest + provider/model + budget), `ai.binary_transfer` (approval; disabled by default), `intel.lookup` (approval: indicator set digest + providers), `intel.binary_upload` (**disabled**, no binder), `static.tool_run` (no approval; fixed local tools), `rules.accept`, `rules.rollback` (approval: proposal revision + preview id + rule revision), `deep.decompile` (no approval, local), `deep.code_transfer` (approval, exact selected functions digest), `deep.reference_fetch` (approval; official sources only), `sandbox.start`, `sandbox.cleanup` (approval; start disabled unless containment verified), `history.baseline_approve`, `history.storage_cleanup` (approval; added Wave 2), `history.export_raw` (approval).
 
 ## 8. Wave 1 endpoint shapes (frozen for parallel work; owners may add fields, never rename/remove)
 
@@ -112,6 +112,33 @@ Rules (Agent 5):
 - `POST /rule-proposals/:id/preview` → `{preview:{id, proposal_revision, rule_revision, affected:{current:int, historical:int, examples:[...]}, semantics:{before, after}, limitations, expires_at}}`.
 - `POST /rule-proposals/:id/accept {approval_id, preview_id}`, `POST /rule-proposals/:id/reject {reason}`, `POST /rules/:id/rollback {approval_id}` (`:id` = exception id), `GET /rule-exceptions`.
 
+## 8b. Wave 2 endpoint shapes (frozen for Wave 2; owners may add fields, never rename/remove)
+
+Deep analysis (Agent 6, `sentinel/deep`, migrations 500–599). Tool health lives under `/deep/tools` (Agent 4 owns `/tools`).
+- `GET /deep/tools` → items `{id:"ghidra", name, configured, available, version, status, reason}`; `POST /deep/tools/:id/config {path}` (Ghidra install dir or `analyzeHeadless.bat`; verified, hash recorded, rechecked); `POST /deep/tools/:id/test` → 202 job.
+- `POST /analysis/decompile {artifact_id, investigation_id?, max_functions?}` → 202 job (heavy) → decompilation id. Requires `/analysis/static` contract (Agent 4) for format checks.
+- `GET /artifacts/:id/functions?offset&limit&q` → paginated `{id, name, address, size, is_thunk, xrefs_in, xrefs_out, capability_links:[str], has_pseudocode}`; `GET /artifacts/:id/functions/:function_id` → function + `{pseudocode (untrusted text) | null, calls:[], called_by:[], strings:[], limitations}`.
+- `POST /references/register {path, vendor, product, version, arch, channel, source_note}` → Reference `{id, artifact_id, sha256, provenance:{...}, signature, registered_at}`; `GET /references`. Optional official-source retrieval stays **disabled** unless implemented with approval `deep.reference_fetch` and tested; manual registration is the default.
+- `POST /analysis/compare {artifact_id, reference_id, investigation_id?}` → 202 job → comparison id; `GET /comparisons/:id` → `{id, artifact_id, reference_id, comparability: high|medium|low|none, reasons:[str], metrics:{sections, imports, exports, strings, resources, capabilities, functions:{matched, artifact_total, reference_total, denominator, similarity:number|null}}, security_relevant_changes:[{kind, description, evidence:[...]}], limitations, created_at}`. Similarity is never a maliciousness probability.
+- Evidence: `deep.functions`, `deep.comparison`. Pseudocode is stored locally under the key `pseudocode`; it is never part of evidence `data` unless the user selected functions via `POST /deep/functions/share {investigation_id, artifact_id, function_ids, approval_id?}`. AI context strips `deep.*` today (Agent 2); cloud transfer of code would need `deep.code_transfer` approval and an AI change — out of scope for this release unless both sides are tested.
+
+Sandbox (Agent 7, `sentinel/sandbox`, migrations 600–699). **Execution disabled in this release** unless containment is independently verified (it will not be, in this environment).
+- `GET /sandbox/backends` → items `{id, name, installed:bool, version|null, status: unavailable|detected_unverified|verified, execution_enabled:false, checks:[{id, status: pass|fail|unknown, detail}], limitations:[str]}`.
+- `POST /sandbox/preflight {backend_id, artifact_id}` → `{preflight:{id, backend_id, artifact_id, artifact_sha256, config_digest, checks:[...], result: blocked|ready, blockers:[str], expires_at}}` (unknown critical check ⇒ blocked).
+- `POST /sandbox/sessions {preflight_id, duration_s, network:"off"}` → Session `{id, state: prepared|awaiting_approval|running|stopping|stopped|timed_out|failed|interrupted|cleanup_pending|cleaned|blocked, backend_id, artifact_sha256, config_digest, duration_s, network:"off", created_at, ...}`; `GET /sandbox/sessions`, `GET /sandbox/sessions/:id`.
+- `POST /sandbox/sessions/:id/start {approval_id}` (approval `sandbox.start` binds sample hash, backend/config digest, session, duration, timeout behavior); with unverified containment → 503 `feature_unavailable` and nothing runs. `POST /:id/stop` (dedicated session only), `POST /:id/cleanup {approval_id}` (`sandbox.cleanup`), `GET /sandbox/sessions/:id/events?after=`, `GET /sandbox/sessions/:id/report`.
+- Evidence: `sandbox.report` with explicit coverage gaps; "quiet" is never "clean".
+
+History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
+- `GET /investigations/:id/timeline?offset&limit` → `{items:[{id, at, at_quality: observed|collected|estimated|missing, kind, source, summary, evidence_ref, process:{pid, created}|null, relation: same_identity|temporal|null}], gaps:[{from, to, reason}], page}`.
+- `GET /investigations/:id/history` → `{identity, first_seen, last_seen, versions:[...], hash_changes:[...], rule_events:[...], fp_reviews:[...], replays:[...]}`.
+- `GET /investigations/:id/graph?depth&limit` → `{nodes:[{id, type, label, props}], edges:[{id, from, to, type, provenance, observed_at, certainty: observed|inferred}], truncated}`.
+- `GET /baselines`, `POST /baselines {name, scope:[...]}` (draft from current observations, nothing trusted), `POST /baselines/:id/approve {approval_id}` (`history.baseline_approve`), `POST /baselines/:id/compare` → `{added, removed, changed, stale_exclusions, limitations}`.
+- `POST /investigations/:id/replay {mode: rules|ai, provider_id?, model?, approval_id?}` → 202 job; never executes anything; original results preserved.
+- `POST /investigations/:id/export {format: md|json|html, include_raw:false, approval_id?}` → 200 file payload `{filename, media_type, content}` (raw inclusion requires `history.export_raw` approval). No scripts or external resources in HTML.
+- Watchlists `GET/POST /watchlists`, `POST /watchlists/:id/delete`, `GET /watchlists/hits`; `GET /detectors/health`; FP journal `GET/POST /fp-reviews`; `GET /storage`, `POST /storage/cleanup {approval_id}`.
+- Live observation recording: Agent 9 delivers a hook (like D8) the lead wires into `live_loop` — bounded, throttled, non-blocking (queue + worker), no network.
+
 ## 9. Worktrees
 
 | Agent | Branch | Worktree | Base |
@@ -125,6 +152,11 @@ Rules (Agent 5):
 
 **Wave 1 base** = the `main` commit titled `lead: freeze foundation contract for Wave 1` (see `git log`). Foundation interfaces are frozen in `docs/api/foundation.md`; changes go through the lead.
 
+| 7 Sandbox | `agent/07-sandbox` | `C:/Users/user/sentinel-wt/a07` | `35ac244` (intel+AI+rules merged; static/frontend pending) |
+| 9 History | `agent/09-history` | `C:/Users/user/sentinel-wt/a09` | `35ac244` |
+| 6 Deep analysis | `agent/06-deep` | `C:/Users/user/sentinel-wt/a06` | `50d574f` (static merged) |
+
+Deviation (lead): Agents 7 and 9 started before static analysis and the frontend finished merging, because neither depends on them (they consume static evidence only as generic evidence rows). Agent 6 (deep) waits for the static merge.
 ## 9b. Foundation freeze notes (Wave 0 review)
 
 - Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.
