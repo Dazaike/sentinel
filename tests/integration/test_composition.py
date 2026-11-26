@@ -31,6 +31,14 @@ class CompositionTests(unittest.TestCase):
                 reply = env.client.request(r["method"], path, {} if r["method"] == "POST" else None, auth=False)
                 self.assertEqual(reply.status, 401, f"{r['method']} {r['path']} answered {reply.status} without a token")
 
+
+    def test_early_rejection_with_unread_body_is_delivered_not_reset(self):
+        """401/403 before the body is read: the server drains it, so Windows never RSTs the reply away."""
+        with AppEnv() as env:
+            body = {"target": {"type": "process", "pid": 1}, "pad": "x" * 30000}
+            for _ in range(40):
+                self.assertEqual(env.client.post("/investigations", body, auth=False).status, 401)
+                self.assertEqual(env.client.post("/investigations", body, headers={"Origin": "http://evil.example"}).status, 403)
     def test_idle_production_app_makes_no_network_calls(self):
         calls = []
         real_connect, real_gai = socket.socket.connect, socket.getaddrinfo

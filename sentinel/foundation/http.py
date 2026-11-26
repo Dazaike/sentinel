@@ -365,6 +365,7 @@ class Api:
             for k, v in (headers or {}).items():
                 h.send_header(k, v)
             if status >= 400 and h.command == "POST" and not getattr(h, "_v1_body_read", False):
+                self._drain(h)
                 h.close_connection = True
                 h.send_header("Connection", "close")
             h.send_header("Content-Length", str(len(b)))
@@ -375,6 +376,25 @@ class Api:
 
     def _send_error(self, h, err, rid):
         self._send_json(h, err.status, err.envelope(rid), rid)
+
+    @staticmethod
+    def _drain(h, limit=MAX_BODY, timeout_s=2.0):
+        """Discard an unread request body (bounded size and time) before an early error reply. Closing a Windows socket
+        with unread received data sends RST, which can abort the client before it reads the error response."""
+        raw = (h.headers.get("Content-Length") or "").strip()
+        if not re.fullmatch(r"\d{1,12}", raw) or not 0 < int(raw) <= limit:
+            return
+        h._v1_body_read = True
+        try:
+            h.connection.settimeout(timeout_s)
+            left = int(raw)
+            while left > 0:
+                chunk = h.rfile.read(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except (OSError, ValueError):
+            pass
 
 
 def _reject_constant(c):
