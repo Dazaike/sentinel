@@ -41,7 +41,7 @@ Request shape: `{"type": "sha256"|"domain"|"ip"|"url"|"text", "value": str, "mod
 | `sha256` | trimmed, lower-case 64 hex | `invalid_sha256` |
 | `domain` | IDNA (punycode), lower-case, trailing dot removed, ≥2 labels, `[a-z0-9-]` labels ≤63, ≤253 total | `invalid_domain`; special-use/private TLDs (`localhost local localdomain internal intranet lan home corp private arpa test invalid example onion alt`) → `non_public_domain` |
 | `ip` | canonical (compressed) form | `invalid_ip` (incl. zone ids, leading zeros, integer forms); any non-global address (private, loopback, link-local, CGNAT, documentation, reserved, mapped/embedded private) → `non_public_ip` |
-| `url` | `http(s)` only; userinfo and fragment stripped; host validated as domain/ip above. **`mode:"host"` (default)** sends only the host and the item's indicator becomes `{"type":"domain"\|"ip","value":host,"derived_from":"url"}`. `mode:"full_url"` sends `scheme://host[:port]/path[?query]` exactly as shown in the approval preview | `invalid_url` (whitespace/control/backslash/quotes, bad port, no host, >2048 chars, other schemes), `sensitive_url` (full URL the redactor would alter: secret query params, emails, profile paths, user/computer names, private IPs — use host mode) |
+| `url` | `http(s)` only; userinfo and fragment stripped; host validated as domain/ip above. **`mode:"host"` (default)** sends only the host and the item's indicator becomes `{"type":"domain"\|"ip","value":host,"derived_from":"url"}`. `mode:"full_url"` sends `scheme://host[:port]/path[?query]` exactly as shown in the approval preview, where `query` keeps only allow-listed parameters (`id file filename name page type format ext v ver version lang dl download`, case-insensitive) whose value is 1–40 chars of `[A-Za-z0-9._-]`; every other parameter is dropped (host + path only by default) | `invalid_url` (whitespace/control/backslash/quotes, bad port, no host, >2048 chars, other schemes), `sensitive_url` (any query parameter whose name, lower-cased with non-alphanumerics removed, contains `auth token secret pass pwd key sig session sess sid code cred jwt bearer cookie otp nonce ticket hmac saml oauth access login user mail phone account private`; or a full URL the redactor would alter: emails, profile paths, user/computer names, private IPs — use host mode) |
 | `text` | whitespace collapsed, 1–200 printable chars | `invalid_text`. Never sent anywhere; reported `unsupported` |
 
 Indicators are deduplicated after normalization (e.g. upper/lower-case hashes are one indicator). Limits: 1–25 indicators,
@@ -191,16 +191,26 @@ flagged; AbuseIPDB `abuseConfidenceScore ≥ 25` → flagged, `0` with no report
 
 Sources are immutable and deduplicated by (provider, url, content digest): an identical claim reuses its id; changed
 content creates a new id and old citations keep resolving. `digest` = sha256 of canonical JSON of
-`{provider, url, title, excerpt, published_at}`. `excerpt` ≤ 1000 chars, plain text: control/bidi characters removed,
-whitespace collapsed, URL schemes defanged (`hxxp://`, `javascript[:]`). `url` is `null` for the local autoruns source
+`{provider, url, title, excerpt, published_at}` as stored. `excerpt` ≤ 1000 chars, plain text (sanitizer v2): control/bidi
+characters removed, HTML tags (`<…>`, `</…>`, `<!…>`, `<?…>`) stripped, remaining `< > [ ]` replaced by their fullwidth forms
+`＜ ＞ ［ ］` (the defang markers `[.]`/`[:]` excepted) and any `(` or `:` right after a `]` made fullwidth, so no HTML tag,
+Markdown link/image (`[x](y)`, `![x](y)`) or reference definition can form; whitespace collapsed, URL schemes defanged
+(`hxxp://`, `javascript[:]`). The same `clean()` applies to every provider string in summaries, titles and evidence.
+**Sanitizer version change (v1 → v2, fix round 1):** rows stored by v1 are not rewritten (immutable; their `digest` and
+dedupe key stay valid). `title`/`excerpt` are re-sanitized on read, a no-op for v2 rows, so a v1 row may serve text that
+differs from the stored text its `digest` covers. A new lookup whose v2 text differs from a v1 row creates a new source id;
+old citations keep resolving. Research rows and evidence written before v2 keep their v1 summaries.
+`url` is `null` for the local autoruns source
 (provenance = scan finish time in `retrieved_at`/`published_at`). `published_at` = provider analysis/first-seen/last-report
 time when given. `evidence_refs` = evidence rows that cite the source. Every `source_id` in a research/evidence row resolves.
 
 ### `GET /intelligence/cache?provider=&type=&value=&limit=&offset=`
 Paged `{"key", "provider", "adapter_version", "indicator": {type, value}, "status": "ok"|"not_found", "assessment",
-"fetched_at", "expires_at", "stale", "summary", "source_ids"}`. Cache key = digest of (provider, adapter version, type,
-normalized value). Only `ok`/`not_found` answers are cached; failures never are. Without `force_refresh`, any cache entry
-(fresh or stale) is served without a request; with it, the provider is queried again (still within the approval).
+"fetched_at", "expires_at", "stale", "summary", "source_ids"}`. Cache key = digest of (provider, adapter version, sanitizer
+version, type, normalized value): entries cached by sanitizer v1 are never served to a lookup (the next lookup queries the
+provider again and writes a v2 entry) but old rows still appear in this listing. Only `ok`/`not_found` answers are cached; failures never are. Without
+`force_refresh`, any current cache entry (fresh or stale) is served without a request; with it, the provider is queried
+again (still within the approval).
 
 ## 4. Evidence (`ctx.evidence`, when `investigation_id` is given)
 

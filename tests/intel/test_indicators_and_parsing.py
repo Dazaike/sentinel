@@ -24,8 +24,8 @@ class IndicatorTests(unittest.TestCase):
         self.assertEqual(norm("ip", "2606:4700:0000::1111")["value"], "2606:4700::1111")
         self.assertEqual(norm("url", "https://user:pw@Sample-Fixture.example.com:8443/a/b.exe?x=1#frag"),
                          {"type": "domain", "value": "sample-fixture.example.com", "derived_from": "url"})
-        self.assertEqual(norm("url", "https://user:pw@Sample-Fixture.example.com:8443/a/b.exe?x=1#frag", "full_url"),
-                         {"type": "url", "value": "https://sample-fixture.example.com:8443/a/b.exe?x=1"})
+        self.assertEqual(norm("url", "https://user:pw@Sample-Fixture.example.com:8443/a/b.exe?id=1#frag", "full_url"),
+                         {"type": "url", "value": "https://sample-fixture.example.com:8443/a/b.exe?id=1"})
         self.assertEqual(norm("url", "http://[2606:4700::1111]/p", "full_url")["value"], "http://[2606:4700::1111]/p")
         self.assertEqual(norm("text", "  Contoso   Updater  release notes "), {"type": "text", "value": "Contoso Updater release notes"})
 
@@ -64,6 +64,20 @@ class IndicatorTests(unittest.TestCase):
         with self.assertRaises(I.IndicatorError):
             norm("domain", "example.com", "full_url")
 
+    def test_full_url_query_allow_list(self):
+        # Only allow-listed names with short plain values are kept; everything else is dropped (host + path only).
+        self.assertEqual(norm("url", "https://cdn.example.com/d/p.exe?id=7&utm_source=QaSecret0123&file=p.exe&v=2", "full_url")
+                         ["value"], "https://cdn.example.com/d/p.exe?id=7&file=p.exe&v=2")
+        self.assertEqual(norm("url", "https://cdn.example.com/d/p.exe?x=1&id=" + "a" * 41, "full_url")["value"],
+                         "https://cdn.example.com/d/p.exe")
+        self.assertEqual(norm("url", "https://cdn.example.com/d?id=a%2Fb", "full_url")["value"], "https://cdn.example.com/d")
+        # Secret-looking names reject the URL, whatever their spelling or encoding.
+        for q in ("auth=QaA1", "refresh_token=QaR2", "session_token=QaS3", "X-Amz-Signature=QaZ4", "Api-Key=QaK5",
+                  "client%5Fsecret=QaC6", "SAMLResponse=QaM7", "id=1&access_token=QaT8", "jwt=QaJ9", "pass=QaP10"):
+            with self.subTest(q=q), self.assertRaises(I.IndicatorError) as cm:
+                norm("url", f"https://cdn.example.com/x?{q}", "full_url")
+            self.assertEqual(cm.exception.code, "sensitive_url")
+
 
 class SanitizeTests(unittest.TestCase):
     def test_clean(self):
@@ -74,6 +88,20 @@ class SanitizeTests(unittest.TestCase):
         self.assertIn("hxxp://evil.example.net/x", s)
         self.assertIn("javascript[:]", s)
         self.assertEqual(len(clean("x" * 5000, 100)), 100)
+
+    def test_clean_strips_html_and_markdown_links(self):
+        hostile = ("<script>alert(1)</script> <img src=x onerror=alert(2)> \"><svg onload=alert(5)> <!-- c --> "
+                   "[click](javascript:alert(4)) ![pix](https://evil.example/p.png) <https://evil.example/auto> "
+                   "a < b > c [ref]: hxxp://x [.](y) javascript:(z) <<script>script>")
+        s = clean(hostile, 2000)
+        self.assertNotRegex(s, r"[<>]")
+        self.assertNotRegex(s, r"(?i)\bon(error|load)\s*=")
+        self.assertNotRegex(s, r"\]\s*[(:]")
+        self.assertNotRegex(s, r"!?\[[^\]]*\]\([^)]*\)")
+        self.assertIn("alert(1)", s)  # text content stays readable, parentheses included
+        self.assertIn("\uff3bclick\uff3d(javascript[:]alert(4))", s)
+        self.assertEqual(clean(s, 2000), s)  # idempotent: re-sanitizing stored text is a no-op
+        self.assertEqual(clean("Trojan.Win32 (generic) [.] x", 100), "Trojan.Win32 (generic) [.] x")
 
 
 class ParsingTests(unittest.TestCase):
