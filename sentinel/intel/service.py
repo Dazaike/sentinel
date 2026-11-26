@@ -50,7 +50,7 @@ RESEARCH_SCHEMA = {"type": "object", "required": ["indicators", "providers"], "a
                                   "approval_id": {"type": ["string", "null"], "maxLength": 64}}}
 CONFIG_SCHEMA = {"type": "object", "additionalProperties": False,
                  "properties": {"enabled": {"type": "boolean"},
-                                "api_key": {"type": "string", "minLength": 8, "maxLength": 512, "pattern": r"^[\x21-\x7e]+$"},
+                                "api_key": {"type": "string", "minLength": 8, "maxLength": 512, "pattern": r"^[\x21-\x7e]+\Z"},
                                 "clear_api_key": {"type": "boolean"}}}
 
 
