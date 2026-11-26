@@ -18,6 +18,7 @@ import {
   discoverModels,
   getFeatures,
   getSettings,
+  getUsage,
   listIntelProviders,
   listProviders,
   listTools,
@@ -25,10 +26,10 @@ import {
   setSetting,
   testProvider,
   testTool,
-  type ProviderInput,
 } from "@/lib/v1/api"
-import { formatCost } from "@/lib/v1/present"
+import { formatCost, formatTokens } from "@/lib/v1/present"
 import type { AiProvider, IntelProvider, Job, Tool } from "@/lib/v1/types"
+import { providerBody } from "./providerBody"
 
 const OUTBOUND = "network.outbound_enabled"
 
@@ -93,37 +94,30 @@ function NetworkSection() {
   )
 }
 
-const num = (s: string): number | null => (s.trim() === "" || !Number.isFinite(Number(s)) ? null : Number(s))
-
-function ProviderDialog({ initial, open, onOpenChange, onSaved }: { initial: AiProvider | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved: () => void }) {
+function ProviderDialog({ initial, open, onOpenChange, onSaved }: { initial: AiProvider | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved: (notes: string[]) => void }) {
   const [name, setName] = useState(initial?.name ?? "")
   const [endpoint, setEndpoint] = useState("")
   const [model, setModel] = useState(initial?.default_model ?? "")
   const [inPrice, setInPrice] = useState(initial?.pricing.input_per_mtok?.toString() ?? "")
   const [outPrice, setOutPrice] = useState(initial?.pricing.output_per_mtok?.toString() ?? "")
-  const [timeout, setTimeoutS] = useState(initial?.limits.timeout_s?.toString() ?? "120")
-  const [maxOut, setMaxOut] = useState(initial?.limits.max_output_tokens?.toString() ?? "")
+  const [timeout, setTimeoutS] = useState(initial?.limits.timeout_s?.toString() ?? "60")
+  const [maxOut, setMaxOut] = useState(initial?.limits.max_output_tokens?.toString() ?? "2048")
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
+  const [jsonMode, setJsonMode] = useState(initial?.json_mode ?? true)
+  const [clearKey, setClearKey] = useState(false)
   // The key lives only in this component's state until submit; it is never written to any browser storage.
   const [apiKey, setApiKey] = useState("")
+  const [invalid, setInvalid] = useState<string | null>(null)
   const act = useAction()
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    const body: ProviderInput = {
-      ...(initial ? { id: initial.id } : {}),
-      name: name.trim(),
-      kind: "openai_compatible",
-      ...(endpoint.trim() ? { endpoint: endpoint.trim() } : {}),
-      enabled,
-      default_model: model.trim() || null,
-      pricing: { input_per_mtok: num(inPrice), output_per_mtok: num(outPrice), currency: "USD" },
-      limits: { timeout_s: num(timeout), max_output_tokens: num(maxOut) },
-      ...(apiKey ? { api_key: apiKey } : {}),
-    }
+    const body = providerBody(initial, { name, endpoint, model, inPrice, outPrice, timeout, maxOut, enabled, jsonMode, apiKey, clearKey })
+    setInvalid(typeof body === "string" ? body : null)
+    if (typeof body === "string") return
     const r = await act.run(() => saveProvider(body))
     setApiKey("")
     if (r) {
-      onSaved()
+      onSaved(r.notes)
       onOpenChange(false)
     }
   }
@@ -141,9 +135,13 @@ function ProviderDialog({ initial, open, onOpenChange, onSaved }: { initial: AiP
           <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} />}</Field>
           <Field
             label="Endpoint URL"
-            hint={initial ? `Currently ${initial.endpoint_host || "unknown host"}. Leave blank to keep it.` : "e.g. http://127.0.0.1:11434/v1 for a local model server"}
+            hint={
+              initial
+                ? `Currently ${initial.endpoint || initial.endpoint_host || "unknown"}. Leave blank to keep it. Changing the host or port deletes the stored API key.`
+                : "e.g. http://127.0.0.1:11434/v1 for a local model server; cloud endpoints must use https"
+            }
           >
-            {(id) => <Input id={id} value={endpoint} onChange={(e) => setEndpoint(e.target.value)} required={!initial} className="font-mono" spellCheck={false} />}
+            {(id) => <Input id={id} value={endpoint} onChange={(e) => setEndpoint(e.target.value)} required={!initial} className="font-mono" spellCheck={false} maxLength={500} />}
           </Field>
           <Field label="Default model">{(id) => <Input id={id} value={model} onChange={(e) => setModel(e.target.value)} className="font-mono" />}</Field>
           <div className="grid grid-cols-2 gap-3">
@@ -153,8 +151,12 @@ function ProviderDialog({ initial, open, onOpenChange, onSaved }: { initial: AiP
             <Field label="Output price per 1M tokens (USD)" hint="Blank = unknown">
               {(id) => <Input id={id} inputMode="decimal" value={outPrice} onChange={(e) => setOutPrice(e.target.value)} />}
             </Field>
-            <Field label="Timeout (s)">{(id) => <Input id={id} inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />}</Field>
-            <Field label="Max output tokens">{(id) => <Input id={id} inputMode="numeric" value={maxOut} onChange={(e) => setMaxOut(e.target.value)} />}</Field>
+            <Field label="Timeout (s)" hint="1–600">
+              {(id) => <Input id={id} inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />}
+            </Field>
+            <Field label="Max output tokens" hint="256–32768">
+              {(id) => <Input id={id} inputMode="numeric" value={maxOut} onChange={(e) => setMaxOut(e.target.value)} />}
+            </Field>
           </div>
           <Field
             label="API key"
@@ -168,10 +170,21 @@ function ProviderDialog({ initial, open, onOpenChange, onSaved }: { initial: AiP
               <Input id={id} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="new-password" spellCheck={false} data-1p-ignore data-lpignore="true" />
             )}
           </Field>
+          {initial?.has_credential && (
+            <label className="flex items-center gap-2 text-xs">
+              <Switch checked={clearKey} onCheckedChange={setClearKey} disabled={!!apiKey} />
+              Delete the stored API key
+            </label>
+          )}
           <label className="flex items-center gap-2 text-xs">
             <Switch checked={enabled} onCheckedChange={setEnabled} />
             Enabled
           </label>
+          <label className="flex items-center gap-2 text-xs">
+            <Switch checked={jsonMode} onCheckedChange={setJsonMode} />
+            Ask for JSON output (turn off for servers that reject response_format)
+          </label>
+          {invalid && <p className="text-xs text-high">{invalid}</p>}
           {act.error && <ErrorNotice error={act.error} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -193,6 +206,8 @@ function AiProvidersSection() {
   const q = useV1Query("providers", (signal) => listProviders({ signal }))
   const [edit, setEdit] = useState<{ p: AiProvider | null; n: number } | null>(null)
   const [job, setJob] = useState<{ job: Job; title: string } | null>(null)
+  const [jobResult, setJobResult] = useState<unknown>(null)
+  const [notes, setNotes] = useState<string[]>([])
   const act = useAction()
   const gate = featureGate(q, "AI providers are not available", "AI")
   const remove = async (p: AiProvider) => {
@@ -205,6 +220,7 @@ function AiProvidersSection() {
   const startJob = (title: string, fn: () => Promise<{ job: Job }>) =>
     act.run(async () => {
       const r = await fn()
+      setJobResult(null)
       setJob({ job: r.job, title })
     })
   return (
@@ -239,17 +255,24 @@ function AiProvidersSection() {
             <TableBody>
               {q.data.items.map((p) => (
                 <TableRow key={p.id} className={p.enabled ? "[&>td]:px-2 [&>td]:py-1.5" : "text-muted-foreground [&>td]:px-2 [&>td]:py-1.5"}>
-                  <TableCell className="truncate">
-                    {p.name}
-                    {!p.enabled && <span className="ml-1.5 text-[11px]">(disabled)</span>}
+                  <TableCell className="whitespace-normal">
+                    <span className="block truncate">{p.name}</span>
+                    {!p.enabled && <span className="text-[11px]">(disabled)</span>}
+                    {p.limitations.map((l, i) => (
+                      <span key={i} className="block text-[10px] text-muted-foreground">
+                        {l}
+                      </span>
+                    ))}
                   </TableCell>
                   <TableCell>
                     <LocalityTag locality={p.locality} />
                   </TableCell>
-                  <TableCell className="truncate font-mono">{p.endpoint_host}</TableCell>
+                  <TableCell className="truncate font-mono" title={p.endpoint}>
+                    {p.endpoint_host ?? "-"}
+                  </TableCell>
                   <TableCell className="truncate font-mono">{p.default_model ?? "-"}</TableCell>
                   <TableCell className="text-muted-foreground">
-                    {formatCost(p.pricing.input_per_mtok, p.pricing.input_per_mtok !== null)} / {formatCost(p.pricing.output_per_mtok, p.pricing.output_per_mtok !== null)}
+                    {p.pricing.price_known ? `${formatCost(p.pricing.input_per_mtok, true)} / ${formatCost(p.pricing.output_per_mtok, true)}` : "unknown"}
                   </TableCell>
                   <TableCell>{p.has_credential ? "stored" : "-"}</TableCell>
                   <TableCell>
@@ -276,9 +299,25 @@ function AiProvidersSection() {
         </div>
       )}
       {act.error && <ErrorNotice error={act.error} />}
+      {notes.length > 0 && (
+        <ul className="mt-2 text-xs text-med">
+          {notes.map((n, i) => (
+            <li key={i}>{n}</li>
+          ))}
+        </ul>
+      )}
       {job && (
-        <div className="mt-2">
-          <JobProgress key={job.job.id} job={job.job} title={job.title} onDone={() => q.reload()} />
+        <div className="mt-2 grid gap-1">
+          <JobProgress
+            key={job.job.id}
+            job={job.job}
+            title={job.title}
+            onDone={(o) => {
+              setJobResult(o.job.result ?? null)
+              q.reload()
+            }}
+          />
+          {jobResult !== null && <ProviderJobResult result={jobResult} />}
         </div>
       )}
       {edit && (
@@ -287,20 +326,49 @@ function AiProvidersSection() {
           initial={edit.p}
           open
           onOpenChange={(o) => !o && setEdit(null)}
-          onSaved={() => q.reload()}
+          onSaved={(n) => {
+            setNotes(n)
+            q.reload()
+          }}
         />
       )}
     </section>
   )
 }
 
+/** Result of an `ai.test` / `ai.models` job (docs/api/ai.md §5), shown as plain text. */
+function ProviderJobResult({ result }: { result: unknown }) {
+  const r = result && typeof result === "object" ? (result as Record<string, unknown>) : null
+  if (!r) return null
+  if (Array.isArray(r.models))
+    return (
+      <p className="text-xs text-muted-foreground">
+        Found {r.models.length} model(s){Array.isArray(r.skipped_invalid) && r.skipped_invalid.length ? `, skipped ${r.skipped_invalid.length} invalid id(s)` : ""}.
+        {r.default_model_listed === false && " The default model is not in the list."}
+      </p>
+    )
+  if (typeof r.ok === "boolean")
+    return (
+      <p className={r.ok ? "text-xs text-ok" : "text-xs text-high"}>
+        {r.ok ? "Reachable" : `Failed${typeof r.reason === "string" ? ` (${r.reason})` : ""}`}
+        {typeof r.message === "string" && `: ${r.message}`}
+        {typeof r.latency_ms === "number" && ` · ${Math.round(r.latency_ms)} ms`}
+        {typeof r.models_listed === "number" && ` · ${r.models_listed} model(s) listed`}
+      </p>
+    )
+  return null
+}
+
 function IntelDialog({ p, onClose, onSaved }: { p: IntelProvider; onClose: () => void; onSaved: () => void }) {
   const [enabled, setEnabled] = useState(p.enabled)
   const [apiKey, setApiKey] = useState("")
+  const [clearKey, setClearKey] = useState(false)
   const act = useAction()
+  const keyValid = !apiKey || /^[\x21-\x7e]{8,512}$/.test(apiKey)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    const r = await act.run(() => configureIntelProvider(p.id, { enabled, ...(apiKey ? { api_key: apiKey } : {}) }))
+    if (!keyValid) return
+    const r = await act.run(() => configureIntelProvider(p.id, { enabled, ...(apiKey ? { api_key: apiKey } : clearKey ? { clear_api_key: true } : {}) }))
     setApiKey("")
     if (r !== undefined) {
       onSaved()
@@ -317,17 +385,29 @@ function IntelDialog({ p, onClose, onSaved }: { p: IntelProvider; onClose: () =>
           </DialogHeader>
           <label className="flex items-center gap-2 text-xs">
             <Switch checked={enabled} onCheckedChange={setEnabled} />
-            Enabled
+            Enabled (changing this invalidates outstanding lookup approvals)
           </label>
-          <Field label="API key" hint={p.has_credential ? "A key is stored. Leave blank to keep it." : "Stored protected by Windows for your account; never shown again."}>
-            {(id) => <Input id={id} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="new-password" spellCheck={false} />}
-          </Field>
+          {p.requires_credential && (
+            <Field
+              label="API key"
+              hint={p.has_credential ? "A key is stored. Leave blank to keep it; it is never shown again." : "8–512 printable characters, no spaces. Stored protected by Windows for your account."}
+            >
+              {(id) => <Input id={id} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} autoComplete="new-password" spellCheck={false} aria-invalid={!keyValid} />}
+            </Field>
+          )}
+          {!keyValid && <p className="text-xs text-high">The key must be 8–512 printable characters without spaces.</p>}
+          {p.has_credential && (
+            <label className="flex items-center gap-2 text-xs">
+              <Switch checked={clearKey} onCheckedChange={setClearKey} disabled={!!apiKey} />
+              Delete the stored API key
+            </label>
+          )}
           {act.error && <ErrorNotice error={act.error} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" disabled={act.busy}>
+            <Button type="submit" disabled={act.busy || !keyValid}>
               {act.busy && <Spinner className="size-3.5" />}
               Save
             </Button>
@@ -356,7 +436,8 @@ function IntelSection() {
               <TableRow className="hover:bg-transparent">
                 <PlainHead className="w-[22%]">Name</PlainHead>
                 <PlainHead>Looks up</PlainHead>
-                <PlainHead className="w-24">State</PlainHead>
+                <PlainHead className="w-36">Sends to</PlainHead>
+                <PlainHead className="w-28">State</PlainHead>
                 <PlainHead className="w-16">Key</PlainHead>
                 <PlainHead className="w-24">Cache</PlainHead>
                 <PlainHead className="w-24">
@@ -367,17 +448,25 @@ function IntelSection() {
             <TableBody>
               {q.data.items.map((p) => (
                 <TableRow key={p.id} className="[&>td]:px-2 [&>td]:py-1.5">
-                  <TableCell className="truncate">{p.name}</TableCell>
-                  <TableCell className="truncate text-muted-foreground">{p.indicator_types.join(", ")}</TableCell>
-                  <TableCell>
-                    <Tag tone={p.enabled && p.configured ? "ok" : undefined}>{!p.configured ? "not configured" : p.enabled ? "enabled" : "disabled"}</Tag>
+                  <TableCell className="whitespace-normal">
+                    <span className="block truncate">{p.name}</span>
+                    {p.reason && <span className="block text-[10px] text-muted-foreground">{p.reason}</span>}
                   </TableCell>
-                  <TableCell>{p.has_credential ? "stored" : "-"}</TableCell>
+                  <TableCell className="truncate text-muted-foreground">{p.indicator_types.join(", ")}</TableCell>
+                  <TableCell className="truncate font-mono text-muted-foreground">{p.locality === "remote" ? (p.endpoint_host ?? "remote") : p.locality === "local" ? "this PC only" : "nothing"}</TableCell>
+                  <TableCell>
+                    <Tag tone={p.enabled && p.configured && p.available ? "ok" : undefined}>
+                      {!p.available ? "unavailable" : !p.configured ? "not configured" : p.enabled ? "enabled" : "disabled"}
+                    </Tag>
+                  </TableCell>
+                  <TableCell>{p.requires_credential ? (p.has_credential ? "stored" : "missing") : "-"}</TableCell>
                   <TableCell className="text-muted-foreground">{p.ttl_s === null ? "-" : `${Math.round(p.ttl_s / 3600)} h`}</TableCell>
                   <TableCell className="text-right">
-                    <Button variant="outline" size="sm" onClick={() => setEdit(p)}>
-                      Configure
-                    </Button>
+                    {p.available && (
+                      <Button variant="outline" size="sm" onClick={() => setEdit(p)}>
+                        Configure
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -468,6 +557,73 @@ function ToolsSection() {
   )
 }
 
+/** `GET /usage`: one row per provider HTTP call group. Unknown prices stay unknown (cost_complete=false). */
+function UsageSection() {
+  const [since, setSince] = useState("")
+  const q = useV1Query(`usage:${since}`, (signal) => getUsage(since ? new Date(since + "T00:00:00").toISOString() : undefined, { signal }))
+  const gate = featureGate(q, "AI usage is not available", "AI")
+  const cost = (c: number | null, complete: boolean) => (c === null ? "unknown" : formatCost(c, true) + (complete ? "" : " + unknown"))
+  return (
+    <section aria-labelledby="set-usage">
+      <SectionTitle>
+        <span id="set-usage">AI usage</span>
+        <label className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+          Since
+          <Input type="date" value={since} onChange={(e) => setSince(e.target.value)} className="w-36" aria-label="Usage since date" />
+        </label>
+      </SectionTitle>
+      {gate}
+      {q.loading && !q.data && <Loading />}
+      {q.data && (
+        <div className="grid gap-2">
+          <p className="text-xs">
+            {q.data.totals.calls} call(s) · {formatTokens(q.data.totals.input_tokens)} in / {formatTokens(q.data.totals.output_tokens)} out · cost{" "}
+            {cost(q.data.totals.cost, q.data.totals.cost_complete)} · {q.data.totals.failed_calls} failed · {q.data.totals.cache_hits} cache hit(s)
+            {q.data.totals.unknown_price_calls > 0 && ` · ${q.data.totals.unknown_price_calls} call(s) with unknown price`}
+          </p>
+          {q.data.items.length > 0 && (
+            <div className="overflow-hidden rounded-lg border">
+              <Table className="table-fixed">
+                <TableHeader className={headerClass}>
+                  <TableRow className="hover:bg-transparent">
+                    <PlainHead>Provider</PlainHead>
+                    <PlainHead className="w-40">Model</PlainHead>
+                    <PlainHead className="w-20">Where</PlainHead>
+                    <PlainHead className="w-16">Calls</PlainHead>
+                    <PlainHead className="w-36">Tokens in / out</PlainHead>
+                    <PlainHead className="w-32">Cost</PlainHead>
+                    <PlainHead className="w-16">Failed</PlainHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {q.data.items.map((r, i) => (
+                    <TableRow key={i} className="[&>td]:px-2 [&>td]:py-1.5">
+                      <TableCell className="truncate">{r.provider_name ?? r.provider_id ?? "?"}</TableCell>
+                      <TableCell className="truncate font-mono">{r.model ?? "-"}</TableCell>
+                      <TableCell>{r.locality ?? "-"}</TableCell>
+                      <TableCell className="tnum font-mono">{r.calls}</TableCell>
+                      <TableCell className="tnum font-mono">
+                        {formatTokens(r.input_tokens)} / {formatTokens(r.output_tokens)}
+                      </TableCell>
+                      <TableCell>{cost(r.cost, r.cost_complete)}</TableCell>
+                      <TableCell className="tnum font-mono">{r.failed_calls}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+          {q.data.limitations.map((l, i) => (
+            <p key={i} className="text-[11px] text-muted-foreground">
+              {l}
+            </p>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function FeaturesSection() {
   const q = useV1Query("features", (signal) => getFeatures({ signal }))
   return (
@@ -510,6 +666,7 @@ export function SettingsView() {
       <NetworkSection />
       <AiProvidersSection />
       <IntelSection />
+      <UsageSection />
       <ToolsSection />
       <FeaturesSection />
     </div>

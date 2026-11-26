@@ -1,5 +1,5 @@
 /** Pure display helpers for v1 data: estimates, budgets, redaction previews, freshness, indicators. */
-import type { Analysis, Estimate, Evidence, Indicator, Locality, TransferPreview, TrustClass, VerdictValue } from "./types"
+import { INDICATOR_TYPES, type Analysis, type Estimate, type Evidence, type Indicator, type TransferPreview, type TrustClass, type VerdictValue } from "./types"
 
 // ---------------------------------------------------------------- estimates
 
@@ -18,15 +18,20 @@ export function formatSeconds(s: number | null | undefined): string {
   return `about ${Math.round(s / 60)} min`
 }
 
-export const LOCALITY_LABEL: Record<Locality, string> = { local: "Local model (stays on this PC)", cloud: "Cloud provider (data leaves this PC)" }
+export const LOCALITY_LABEL: Record<"local" | "cloud" | "mixed", string> = {
+  local: "Local model (stays on this PC)",
+  cloud: "Cloud provider (data leaves this PC)",
+  mixed: "Local and cloud models (some data leaves this PC)",
+}
 
 export const shortDigest = (d: string | null | undefined) => (d ? d.slice(0, 12) : "-")
 
 // ---------------------------------------------------------------- budget
 
+/** Same shape as the AI `budget` body (null or missing = no cap). */
 export interface Budget {
-  max_cost?: number
-  max_tokens?: number
+  max_cost?: number | null
+  max_tokens?: number | null
 }
 
 export interface Spend {
@@ -52,9 +57,9 @@ export function addUsage(s: Spend, u: Analysis["usage"]): Spend {
  * pricing is unknown, and a token cap cannot be checked when the token estimate is unknown.
  */
 export function withinBudget(b: Budget, spent: Spend, e: Estimate): { ok: true } | { ok: false; reason: string } {
-  const hasCost = b.max_cost !== undefined
-  const hasTokens = b.max_tokens !== undefined
-  if (e.locality === "cloud" && !hasCost && !hasTokens) return { ok: false, reason: "Set a cost or token budget before sending data to a cloud provider." }
+  const hasCost = b.max_cost !== undefined && b.max_cost !== null
+  const hasTokens = b.max_tokens !== undefined && b.max_tokens !== null
+  if (e.locality !== "local" && !hasCost && !hasTokens) return { ok: false, reason: "Set a cost or token budget before sending data to a cloud provider." }
   if (hasCost) {
     if (!e.price_known || e.cost === null) return { ok: false, reason: "The price for this model is unknown, so a cost budget cannot be enforced. Use a token budget instead." }
     if (spent.costUnknown) return { ok: false, reason: "An earlier run had unknown cost, so the remaining cost budget is unknown." }
@@ -70,17 +75,17 @@ export function withinBudget(b: Budget, spent: Spend, e: Estimate): { ok: true }
 
 // ---------------------------------------------------------------- redaction preview
 
-/** Placeholders the server-side redactor substitutes (foundation §12). */
-export const REDACTION_PLACEHOLDERS = ["<user>", "<computer>", "<email>", "<sid>", "<private-ip>", "<redacted>"] as const
-
 export interface Segment {
   text: string
   redacted: boolean
 }
 
-/** Splits text so redaction placeholders can be styled; output is plain text segments, never markup. */
+/**
+ * Splits text so redaction placeholders can be styled; output is plain text segments, never markup. The AI
+ * preview embeds evidence as JSON with `<`/`>` escaped (`\u003cuser\u003e`), so both forms are matched.
+ */
 export function segmentRedactions(text: string): Segment[] {
-  const re = /<(?:user|computer|email|sid|private-ip|redacted)>/g
+  const re = /(?:<|\\u003c)(?:user|computer|email|sid|private-ip|redacted)(?:>|\\u003e)/g
   const out: Segment[] = []
   let last = 0
   for (const m of text.matchAll(re)) {
@@ -132,30 +137,34 @@ export const TRUST_HINT: Record<TrustClass, string> = {
 
 const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("")
 
+/** Evidence items the AI context includes per mode (sentinel/ai/context.py MODES.max_items). */
+export const AI_MODE_MAX_ITEMS: Record<string, number> = { quick: 15, deep: 40 }
+
 /**
- * Same digest as the server's `EvidenceRepo.bundle_digest`: sha256 of canonical JSON of
- * `[[id, digest], …]` for current (non-superseded) evidence, sorted by id.
+ * The `evidence_digest` an AI analysis in `mode` would record now, replicating `ContextBuilder.build`:
+ * current (non-superseded) evidence without `ai.*`/`deep.*`, ordered observation-first then by
+ * (created_at, id), capped at the mode's item count, then sha256 of canonical JSON of sorted `[[id, digest]]`.
  */
-export async function bundleDigest(evidence: Pick<Evidence, "id" | "digest" | "superseded_by">[]): Promise<string> {
-  const rows = evidence
-    .filter((e) => !e.superseded_by)
-    .map((e) => [e.id, e.digest])
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-  const bytes = new TextEncoder().encode(JSON.stringify(rows))
-  return hex(await crypto.subtle.digest("SHA-256", bytes))
+export async function aiContextDigest(evidence: Pick<Evidence, "id" | "digest" | "superseded_by" | "kind" | "created_at">[], mode: string): Promise<string> {
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  const usable = evidence
+    .filter((e) => !e.superseded_by && !e.kind.startsWith("ai.") && !e.kind.startsWith("deep."))
+    .sort((a, b) => Number(!a.kind.startsWith("observation.")) - Number(!b.kind.startsWith("observation.")) || cmp(a.created_at, b.created_at) || cmp(a.id, b.id))
+    .slice(0, AI_MODE_MAX_ITEMS[mode] ?? AI_MODE_MAX_ITEMS.quick)
+  const pairs = usable.map((e) => [e.id, e.digest]).sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]))
+  return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(pairs))))
 }
 
 export type Freshness = "current" | "stale" | "unknown"
 
 /**
- * An analysis is current when its evidence digest equals the investigation's current bundle digest, stale
- * when non-model evidence arrived or was superseded after it, unknown otherwise (e.g. only model output
- * was added since).
+ * An AI analysis is current when its `evidence_digest` equals the digest its mode would record for the
+ * investigation's evidence now, stale when it differs, unknown when that digest could not be computed
+ * (evidence not fully loaded, or no digest recorded).
  */
-export function analysisFreshness(a: Pick<Analysis, "evidence_digest" | "created_at">, evidence: Evidence[], currentDigest: string | null): Freshness {
-  if (a.evidence_digest && currentDigest && a.evidence_digest === currentDigest) return "current"
-  const newer = evidence.some((e) => e.trust_class !== "model_interpretation" && e.created_at > a.created_at)
-  return newer ? "stale" : "unknown"
+export function analysisFreshness(a: Pick<Analysis, "evidence_digest">, currentDigest: string | null): Freshness {
+  if (!a.evidence_digest || !currentDigest) return "unknown"
+  return a.evidence_digest === currentDigest ? "current" : "stale"
 }
 
 /** Cache state for an intel result item. */
@@ -193,7 +202,10 @@ export function isPublicIPv6(ip: string): boolean {
   return /^[23][0-9a-f]{0,3}:/.test(l) && !l.startsWith("2001:db8") && !l.startsWith("2002:")
 }
 
-/** Public, passive-lookup indicators found in evidence data: sha256 hashes, public IPs, host names. Private values are never offered. */
+/**
+ * Public, passive-lookup indicators found in evidence data: sha256 hashes, public IPs, host names (from
+ * snapshot fields and from intel evidence `indicator` objects). Private values and paths are never offered.
+ */
 export function extractIndicators(evidence: Pick<Evidence, "data">[]): Indicator[] {
   const seen = new Set<string>()
   const out: Indicator[] = []
@@ -204,19 +216,29 @@ export function extractIndicators(evidence: Pick<Evidence, "data">[]): Indicator
     seen.add(k)
     out.push({ type, value: v })
   }
+  const offer = (type: string, v: string) => {
+    if (type === "sha256" && SHA256.test(v)) add("sha256", v)
+    else if (type === "ip" && (isPublicIPv4(v) || isPublicIPv6(v))) add("ip", v)
+    else if (type === "domain" && HOST.test(v) && !/\.(local|lan|home|internal|localdomain)$/i.test(v)) add("domain", v)
+  }
+  const KEY_TYPE: Record<string, string> = { sha256: "sha256", ra: "ip", ip: "ip", remote_ip: "ip", host: "domain", domain: "domain" }
   const walk = (v: unknown, key: string, depth: number) => {
     if (depth > 6 || v === null || v === undefined) return
     if (typeof v === "string") {
-      if (key === "sha256" && SHA256.test(v)) add("sha256", v)
-      else if ((key === "ra" || key === "ip" || key === "remote_ip") && (isPublicIPv4(v) || isPublicIPv6(v))) add("ip", v)
-      else if ((key === "host" || key === "domain") && HOST.test(v) && !/\.(local|lan|home|internal|localdomain)$/i.test(v)) add("domain", v)
+      if (KEY_TYPE[key]) offer(KEY_TYPE[key], v)
       return
     }
     if (Array.isArray(v)) {
       for (const x of v.slice(0, 500)) walk(x, key, depth + 1)
       return
     }
-    if (typeof v === "object") for (const [k, x] of Object.entries(v as Record<string, unknown>)) walk(x, k, depth + 1)
+    if (typeof v !== "object") return
+    const o = v as Record<string, unknown>
+    if (key === "indicator" && typeof o.type === "string" && typeof o.value === "string") {
+      if ((INDICATOR_TYPES as readonly string[]).includes(o.type)) offer(o.type, o.value)
+      return
+    }
+    for (const [k, x] of Object.entries(o)) walk(x, k, depth + 1)
   }
   for (const e of evidence) walk(e.data, "", 0)
   return out

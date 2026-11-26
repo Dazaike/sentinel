@@ -3,13 +3,15 @@ import { LinkSquare02Icon } from "@hugeicons/core-free-icons"
 import { Icon, ToggleLabel } from "@/components/common"
 import { SevBadge } from "@/components/sev"
 import { Input } from "@/components/ui/input"
-import { CopyValue, DL, H3, JsonText, Muted, nativeSelectClass, Tag } from "@/features/shared/kit"
+import { CopyValue, DL, ErrorNotice, H3, JsonText, Loading, Muted, nativeSelectClass, Tag } from "@/features/shared/kit"
+import { useV1Query } from "@/features/shared/useV1"
 import { VerdictView } from "@/features/analysis/views"
 import { fmtTime } from "@/lib/format"
-import { cacheState, providerSourceHref, TRUST_HINT, TRUST_LABEL } from "@/lib/v1/present"
-import { TRUST_CLASSES, type Evidence, type TrustClass, type Verdict } from "@/lib/v1/types"
+import { getAnalysis } from "@/lib/v1/api"
+import { cacheState, providerSourceHref, TRUST_HINT, TRUST_LABEL, VERDICT_LABEL } from "@/lib/v1/present"
+import { analysisResult, TRUST_CLASSES, type Evidence, type TrustClass, type Verdict } from "@/lib/v1/types"
 import { cn } from "@/lib/utils"
-import { asRecord, collectContradictions, evidenceVerdict, scalarText as s } from "./evidence"
+import { aiInterpretation, asRecord, collectContradictions, intelEvidence, scalarText as s } from "./evidence"
 
 const TRUST_TONE: Record<TrustClass, "ok" | "info" | "med" | undefined> = {
   machine_observation: "ok",
@@ -122,15 +124,76 @@ function Citations({ data }: { data: Record<string, unknown> }) {
   )
 }
 
-function Freshness({ data }: { data: Record<string, unknown> }) {
-  if (!("expires_at" in data) && !("fetched_at" in data) && !("stale" in data)) return null
-  const st = cacheState({ status: s(data.status) ?? "", stale: data.stale === true, expires_at: s(data.expires_at) })
+/** Per-provider results of an `intel.reputation` row, with cache freshness (unknown is not clean). */
+function IntelResults({ results }: { results: unknown[] }) {
+  const rows = results.map(asRecord).filter((x): x is Record<string, unknown> => x !== null)
+  if (!rows.length) return null
   return (
-    <p className="my-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-      <Tag tone={st === "stale" ? "med" : undefined}>{st}</Tag>
-      {s(data.fetched_at) && `fetched ${fmtTime(s(data.fetched_at))}`}
-      {s(data.expires_at) && ` · cache until ${fmtTime(s(data.expires_at))}`}
-    </p>
+    <ul className="my-2 grid gap-1 text-xs">
+      {rows.map((r, i) => {
+        const st = cacheState({ status: s(r.status) ?? "", stale: r.stale === true, expires_at: s(r.expires_at) })
+        const err = asRecord(r.error)
+        return (
+          <li key={i} className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{s(r.provider) ?? "?"}</span>
+            <Tag tone={r.status === "ok" ? undefined : "med"}>{s(r.status) ?? "?"}</Tag>
+            {s(r.assessment) && <Tag tone={r.assessment === "flagged" ? "high" : undefined}>{s(r.assessment)}</Tag>}
+            <Tag tone={st === "stale" ? "med" : undefined}>{st}</Tag>
+            {s(r.fetched_at) && <span className="text-[11px] text-muted-foreground">fetched {fmtTime(s(r.fetched_at))}</span>}
+            {s(r.expires_at) && <span className="text-[11px] text-muted-foreground">cache until {fmtTime(s(r.expires_at))}</span>}
+            {err && <span className="text-[11px] text-med">{s(err.code)}: {s(err.message)}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function AiInterpretationView({ e, onEvidence, known }: { e: Evidence; onEvidence?: (id: string) => void; known?: Set<string> }) {
+  const ai = aiInterpretation(e)
+  const [open, setOpen] = useState(false)
+  const full = useV1Query(open && ai ? `analysis:${ai.analysis_id}` : null, (signal) => getAnalysis(ai!.analysis_id, { signal }))
+  if (!ai) return <p className="text-xs text-high">This model interpretation does not have the expected shape and is not shown.</p>
+  const r = full.data ? analysisResult(full.data) : null
+  return (
+    <div className="my-2 grid gap-1">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-medium">{VERDICT_LABEL[ai.verdict]}</span>
+        <Tag>{ai.confidence} confidence</Tag>
+        {ai.status && ai.status !== "completed" && <Tag tone="med">{ai.status}</Tag>}
+        {ai.locality && <span className="text-[11px] text-muted-foreground">{ai.locality}</span>}
+      </div>
+      <p className="text-xs break-words whitespace-pre-wrap">{ai.summary}</p>
+      {ai.evidence_refs.length > 0 && (
+        <span className="flex flex-wrap gap-1.5 text-[10px]">
+          Cites:
+          {ai.evidence_refs.map((r) =>
+            onEvidence && known?.has(r) ? (
+              <button key={r} type="button" className="font-mono text-info hover:underline" onClick={() => onEvidence(r)}>
+                {r}
+              </button>
+            ) : (
+              <span key={r} className="font-mono text-muted-foreground">
+                {r}
+              </span>
+            ),
+          )}
+        </span>
+      )}
+      {!open ? (
+        <button type="button" className="justify-self-start text-[11px] text-info hover:underline" onClick={() => setOpen(true)}>
+          Show the full analysis (claims, contrary evidence, unknowns)
+        </button>
+      ) : full.error ? (
+        <ErrorNotice error={full.error} onRetry={full.reload} />
+      ) : !full.data ? (
+        <Loading label="Loading analysis…" />
+      ) : r?.kind === "verdict" ? (
+        <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={known} />
+      ) : (
+        <p className="text-xs text-high">The analysis result did not pass validation and is not shown.</p>
+      )}
+    </div>
   )
 }
 
@@ -143,7 +206,7 @@ export function EvidenceCard({ e, focused, onEvidence, known }: { e: Evidence; f
     }
   }, [focused])
   const data = asRecord(e.data)
-  const v = e.kind.startsWith("ai.") ? evidenceVerdict(e) : null
+  const intel = intelEvidence(e)
   const p = e.provenance
   const model = data && (s(data.model) || s(data.provider_id)) ? [s(data.provider_id), s(data.model)].filter(Boolean).join(" / ") : null
   return (
@@ -173,9 +236,15 @@ export function EvidenceCard({ e, focused, onEvidence, known }: { e: Evidence; f
         ]}
       />
       {data && e.kind.startsWith("observation.") && <RecordView kind={e.kind} data={data} />}
-      {data && <Freshness data={data} />}
+      {intel?.indicator && (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-[10px] text-muted-foreground uppercase">{intel.indicator.type}</span>
+          <CopyValue value={intel.indicator.value} />
+        </p>
+      )}
+      {intel && <IntelResults results={intel.results} />}
       {data && <Citations data={data} />}
-      {v && <VerdictView v={v} onEvidence={onEvidence} knownEvidence={known} />}
+      {e.kind === "ai.interpretation" && <AiInterpretationView e={e} onEvidence={onEvidence} known={known} />}
       {e.limitations.length > 0 && (
         <div className="my-2">
           <div className="mb-0.5 text-[11px] text-muted-foreground">Limitations</div>

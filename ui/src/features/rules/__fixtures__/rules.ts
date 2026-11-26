@@ -1,52 +1,17 @@
-// SYNTHETIC TEST FIXTURE — not real data. Used only by tests and the opt-in dev fixture mode.
-import type { ProposalRecord, RuleException, RulePreview } from "@/lib/v1/types"
-import { fxAnalysis } from "@/features/analysis/__fixtures__/analysis"
+// SYNTHETIC TEST FIXTURES — real rules response shapes captured from AppEnv(DEFAULT_PACKAGES)
+// (see ../../__fixtures__/captured/contract.ts). Expiry times are moved far into the future (or past) so tests do
+// not depend on the capture date. Used only by tests and the opt-in dev fixture mode.
+import { contract } from "@/features/__fixtures__/captured/contract"
+import * as T from "@/lib/v1/types"
+import { parse } from "@/lib/v1/validate"
 
-export const fxProposal: ProposalRecord = {
-  id: "prop_0190a0b0c0d0e0f00112233445566",
-  revision: 1,
-  status: "pending",
-  proposal: fxAnalysis.result!.proposal!,
-  validation: { ok: true, errors: [] },
-  created_at: "2026-01-01T00:13:00.000Z",
-  expires_at: "2099-01-01T00:00:00.000Z",
-  source: { kind: "model", analysis_id: fxAnalysis.id },
-}
+const body = (k: string) => contract[k].body
+const FUTURE = "2099-01-01T00:00:00.000Z"
 
-export const fxExpiredProposal: ProposalRecord = {
-  ...fxProposal,
-  id: "prop_0190a0b0c0d0e0f00112233445567",
-  expires_at: "2020-01-01T00:00:00.000Z",
-}
-
-export const fxInvalidProposal: ProposalRecord = {
-  ...fxProposal,
-  id: "prop_0190a0b0c0d0e0f00112233445568",
-  status: "unsupported",
-  validation: { ok: false, errors: [{ code: "broad_match", message: "A path-only match is too broad." }] },
-}
-
-export const fxPreview: RulePreview = {
-  id: "prev_0190a0b0c0d0e0f00112233445566",
-  proposal_revision: 1,
-  rule_revision: 7,
-  affected: { current: 1, historical: 4, examples: [{ module: "live", key: "fixture-sample.exe", before: "low", after: "suppressed" }] },
-  semantics: {
-    before: "Unsigned binary → low severity for every unsigned executable.",
-    after: "Unsigned binary → suppressed (kept visible) when sha256 = aaaa…aaaa and path matches; everything else unchanged.",
-  },
-  limitations: ["Historical counts cover stored scan results only."],
-  expires_at: "2099-01-01T00:00:00.000Z",
-}
-
-export const fxExceptions: RuleException[] = [
-  {
-    id: "rex_0190a0b0c0d0e0f00112233445566",
-    proposal_id: "prop_0190a0b0c0d0e0f00112233445500",
-    rule_id: "live_process.unsigned_binary",
-    status: "active",
-    created_at: "2025-12-01T00:00:00.000Z",
-    expires_at: "2025-12-31T00:00:00.000Z",
-    rolled_back_at: null,
-  },
-]
+export const fxProposal: T.ProposalRecord = { ...parse(T.proposalRecord, body("rules_proposal_create")), expires_at: FUTURE }
+export const fxExpiredProposal: T.ProposalRecord = { ...fxProposal, id: "rprop_expired_fixture", expires_at: "2020-01-01T00:00:00.000Z" }
+export const fxUnsupportedProposal = parse(T.proposalRecord, body("rules_proposal_unsupported"))
+export const fxPreview: T.RulePreview = { ...parse(T.previewEnvelope, body("rules_preview")).preview, expires_at: FUTURE }
+export const fxAcceptResult = parse(T.acceptResult, body("rules_accept"))
+export const fxRollbackResult = parse(T.rollbackResult, body("rules_rollback"))
+export const fxExceptions = parse(T.paged(T.ruleException), body("rules_exceptions")).items

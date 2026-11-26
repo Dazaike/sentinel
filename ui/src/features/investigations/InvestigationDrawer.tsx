@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/features/shared/layo
 import { useAction } from "@/features/shared/useV1"
 import { fmtTime } from "@/lib/format"
 import { updateInvestigation } from "@/lib/v1/api"
-import { INVESTIGATION_STATUSES, type Investigation, type InvestigationStatus } from "@/lib/v1/types"
+import { analysisResult, INVESTIGATION_STATUSES, type Investigation, type InvestigationStatus } from "@/lib/v1/types"
 import { useInvestigationData } from "./data"
 import { STATUS_LABEL } from "./evidence"
 import { EvidenceTab } from "./EvidenceTab"
@@ -87,7 +87,9 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
   const evidence = useMemo(() => d.evidence.data?.items ?? [], [d.evidence.data])
   const evidenceIds = useMemo(() => new Set(evidence.map((e) => e.id)), [evidence])
   const analyses = d.ai.data?.analyses ?? []
-  const latestVerdict = analyses.find((a) => a.result)?.result ?? null
+  const latestExplain = analyses.find((a) => a.kind === "ai.explain" && a.result !== null)
+  const latestResult = latestExplain ? analysisResult(latestExplain) : null
+  const latestVerdict = latestResult?.kind === "verdict" ? latestResult.value : null
   const inv = d.inv.data
   const refresh = () => {
     d.reloadAll()
@@ -143,13 +145,16 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
               <OverviewTab
                 inv={inv}
                 evidence={evidence}
-                digest={d.digest}
+                digests={d.digests}
                 analyses={analyses}
                 jobs={d.ai.data?.jobs ?? []}
-                aiError={d.ai.error ?? d.ai.data?.errors[0] ?? null}
+                aiError={d.ai.error ?? d.ai.data?.analysesError ?? null}
                 aiLoading={d.ai.loading}
                 onEvidence={showEvidence}
-                onAnalysis={() => d.ai.reload()}
+                onAnalysis={() => {
+                  d.ai.reload()
+                  d.evidence.reload()
+                }}
               />
             </TabsContent>
             <TabsContent value="evidence">
@@ -167,7 +172,7 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
               <StaticTab investigationId={inv.id} evidence={evidence} onChanged={() => d.evidence.reload()} />
             </TabsContent>
             <TabsContent value="rules">
-              <RulesTab evidenceIds={evidenceIds} analyses={analyses} />
+              <RulesTab investigationId={inv.id} evidenceIds={evidenceIds} analyses={analyses} />
             </TabsContent>
             {TABS.filter((t) => "unavailable" in t).map((t) => (
               <TabsContent key={t.v} value={t.v}>

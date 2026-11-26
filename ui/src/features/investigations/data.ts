@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
-import { getAnalysis, getInvestigation, listEvidence, listJobs } from "@/lib/v1/api"
+import { getInvestigation, listAnalyses, listEvidence, listJobs } from "@/lib/v1/api"
 import { V1Error } from "@/lib/v1/errors"
-import { bundleDigest } from "@/lib/v1/present"
+import { aiContextDigest } from "@/lib/v1/present"
 import type { Analysis, Evidence, Job } from "@/lib/v1/types"
 import { useV1Query } from "@/features/shared/useV1"
 
@@ -20,38 +20,35 @@ async function allEvidence(id: string, signal: AbortSignal) {
   return { items, total }
 }
 
-/** AI analyses for an investigation, discovered through its jobs' result refs (newest first). */
-async function analysesFor(id: string, signal: AbortSignal): Promise<{ jobs: Job[]; analyses: Analysis[]; errors: V1Error[] }> {
+/**
+ * AI analyses (`GET /analysis?investigation_id=`, newest first, all kinds) and the investigation's jobs.
+ * A missing AI package (404) is reported as an error on `analyses` only; jobs still load.
+ */
+async function aiAndJobs(id: string, signal: AbortSignal): Promise<{ jobs: Job[]; analyses: Analysis[]; analysesError: V1Error | null }> {
   const jobs = (await listJobs({ investigation_id: id, limit: 50 }, { signal })).items
-  const ids = [...new Set(jobs.flatMap((j) => j.result_refs.filter((r) => r.kind === "analysis").map((r) => r.id)))].slice(0, 10)
-  const analyses: Analysis[] = []
-  const errors: V1Error[] = []
-  for (const aid of ids) {
-    try {
-      analyses.push(await getAnalysis(aid, { signal }))
-    } catch (e) {
-      if (e instanceof V1Error && e.code === "aborted") throw e
-      if (e instanceof V1Error) errors.push(e)
-    }
+  try {
+    const analyses = (await listAnalyses({ investigation_id: id, limit: 50 }, { signal })).items
+    return { jobs, analyses, analysesError: null }
+  } catch (e) {
+    if (e instanceof V1Error && e.code !== "aborted") return { jobs, analyses: [], analysesError: e }
+    throw e
   }
-  analyses.sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-  return { jobs, analyses, errors }
 }
 
 export function useInvestigationData(id: string) {
   const inv = useV1Query(`inv:${id}`, (signal) => getInvestigation(id, { signal }))
   const evidence = useV1Query(`ev:${id}`, (signal) => allEvidence(id, signal))
-  const ai = useV1Query(`ai:${id}`, (signal) => analysesFor(id, signal))
-  const [digest, setDigest] = useState<{ for: Evidence[]; value: string | null } | null>(null)
+  const ai = useV1Query(`ai:${id}`, (signal) => aiAndJobs(id, signal))
+  const [digests, setDigests] = useState<{ for: Evidence[]; value: Record<string, string> } | null>(null)
   const items = evidence.data?.items ?? null
   const complete = evidence.data ? evidence.data.total === null || evidence.data.items.length >= evidence.data.total : false
 
   useEffect(() => {
     if (!items || !complete) return
     let live = true
-    bundleDigest(items).then(
-      (value) => live && setDigest({ for: items, value }),
-      () => live && setDigest({ for: items, value: null }),
+    Promise.all([aiContextDigest(items, "quick"), aiContextDigest(items, "deep")]).then(
+      ([quick, deep]) => live && setDigests({ for: items, value: { quick, deep } }),
+      () => live && setDigests({ for: items, value: {} }),
     )
     return () => {
       live = false
@@ -62,8 +59,8 @@ export function useInvestigationData(id: string) {
     inv,
     evidence,
     ai,
-    /** Current evidence bundle digest (null when unknown: not all evidence loaded, or hashing unavailable). */
-    digest: digest && digest.for === items ? digest.value : null,
+    /** Evidence digest an AI analysis in each mode would record now (missing when not all evidence is loaded). */
+    digests: digests && digests.for === items ? digests.value : {},
     reloadAll: () => {
       inv.reload()
       evidence.reload()

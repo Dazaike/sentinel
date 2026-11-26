@@ -3,15 +3,25 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { TransferPreviewView, VerdictView } from "./analysis/views"
-import { EstimateView } from "./analysis/ExplainPanel"
-import { fxAnalysis, fxEstimateCloud, fxEstimateLocal } from "./analysis/__fixtures__/analysis"
+import { analysisResult, compareSummary, type Verdict } from "@/lib/v1/types"
+import { parse } from "@/lib/v1/validate"
+import { ChatMessages, CompareView, TransferPreviewView, VerdictView } from "./analysis/views"
+import { EstimateView } from "./analysis/RunFlow"
+import { fxAnalysis, fxChat, fxCompareJob, fxEstimateCloud, fxEstimateLocal, fxVerdictWithProposal } from "./analysis/__fixtures__/analysis"
 import { EvidenceCard, EvidenceTab } from "./investigations/EvidenceTab"
 import { RuleSeverityCard } from "./investigations/OverviewTab"
 import { fxEvidence, fxIntelEvidence, fxInvestigation, fxSnapshot, HOSTILE_TITLE } from "./investigations/__fixtures__/investigation"
+import { IntelPreviewView } from "./research/ResearchTab"
+import { fxIntelApprovalNeeded } from "./research/__fixtures__/research"
 import { ProgressBar, Unavailable } from "./shared/kit"
 
 const html = (node: React.ReactNode) => renderToStaticMarkup(<TooltipProvider>{node}</TooltipProvider>)
+
+const verdictOf = (): Verdict => {
+  const r = analysisResult(fxAnalysis)
+  if (r.kind !== "verdict") throw new Error("captured analysis has no verdict")
+  return r.value
+}
 
 /** No element that loads or runs anything external. */
 function assertInert(markup: string) {
@@ -47,31 +57,75 @@ describe("evidence rendering", () => {
     expect(links[0].tag).toContain('rel="noreferrer noopener"')
     expect(m).toContain("javascript:alert(1)")
     expect(m).toContain("External claim")
+  })
+
+  test("intel evidence shows per-provider results, assessment and cache freshness", () => {
+    const m = html(<EvidenceCard e={fxIntelEvidence} />)
+    expect(m).toContain("malwarebazaar")
+    expect(m).toContain("flagged")
+    expect(m).toContain("no_scan")
     expect(m).toContain("fresh")
   })
 
-  test("model output shows model/version and stays text", () => {
+  test("model interpretation evidence shows verdict and model, and stays text", () => {
     const m = html(<EvidenceCard e={fxEvidence[2]} />)
     assertInert(m)
-    expect(m).toContain("prov_local / fixture-model-7b")
+    expect(m).toContain("aip_0190a0b0c0d0e0f00112233445566 / fixture-model-7b")
     expect(m).toContain("Model interpretation")
+    expect(m).toContain("Suspicious")
+    expect(m).toContain("Show the full analysis")
     expect(m).toContain(HOSTILE_TITLE.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"))
   })
 
   test("tab lists contradictions and unknowns", () => {
-    const m = html(<EvidenceTab evidence={fxEvidence} total={3} latestVerdict={fxAnalysis.result} focus={null} onEvidence={() => {}} />)
+    const m = html(<EvidenceTab evidence={fxEvidence} total={3} latestVerdict={verdictOf()} focus={null} onEvidence={() => {}} />)
     assertInert(m)
     expect(m).toContain("Contradictory evidence")
-    expect(m).toContain("A reputation provider reports no detections.")
-    expect(m).toContain("Provider A reports clean, provider B reports 3 detections.")
+    expect(m).toContain(verdictOf().contrary_evidence[0].text)
+    expect(m).toContain("flagged by malwarebazaar; not flagged by virustotal")
     expect(m).toContain("Unknowns")
     expect(m).toContain("collected_at was not available")
   })
 })
 
+describe("chat, compare and intel preview", () => {
+  test("chat transcript shows answer text, evidence refs and unknowns as plain text", () => {
+    const m = html(<ChatMessages messages={fxChat} onEvidence={() => {}} />)
+    assertInert(m)
+    expect(m).toContain("Is it signed?")
+    expect(m).toContain("It is not signed.")
+    expect(m).toContain("Unknown: file hash")
+    expect(m).toMatch(/ev_[0-9a-f]+/)
+  })
+
+  test("an assistant answer that fails validation is not shown", () => {
+    const bad = { ...fxChat[1], answer: { answer: "<b>x</b>", evidence_refs: "not-a-list" } }
+    const m = html(<ChatMessages messages={[bad]} />)
+    expect(m).toContain("did not pass validation")
+    expect(m).not.toContain("&lt;b&gt;x")
+  })
+
+  test("compare view lists disagreements per model and never an average", () => {
+    const s = parse(compareSummary, fxCompareJob.result)
+    const m = html(<CompareView summary={s} label="This run" />)
+    expect(m).toContain("models disagree")
+    expect(m).toContain("Potentially unwanted")
+    expect(m).toContain("Inconclusive")
+    expect(m).toContain("never averaged")
+  })
+
+  test("intel preview shows the exact requests as text, not links", () => {
+    const m = html(<IntelPreviewView need={fxIntelApprovalNeeded} />)
+    assertInert(m)
+    expect(m).toContain("https://www.virustotal.com/api/v3/files/")
+    expect(hrefs(m)).toEqual([])
+    expect(m).toContain("not shown")
+  })
+})
+
 describe("verdict and severity", () => {
   test("verdict is qualitative: label and confidence words, no percentages or scores", () => {
-    const m = html(<VerdictView v={fxAnalysis.result!} />)
+    const m = html(<VerdictView v={fxVerdictWithProposal} />)
     expect(m).toContain("Suspicious")
     expect(m).toContain("medium confidence")
     expect(m).not.toMatch(/\d+\s*%/)
@@ -80,7 +134,7 @@ describe("verdict and severity", () => {
   })
 
   test("a verdict citing unknown evidence is flagged", () => {
-    const m = html(<VerdictView v={fxAnalysis.result!} knownEvidence={new Set(["ev_other"])} />)
+    const m = html(<VerdictView v={verdictOf()} knownEvidence={new Set(["ev_other"])} />)
     expect(m).toContain("Cites evidence that is not part of this investigation")
   })
 
@@ -94,23 +148,25 @@ describe("verdict and severity", () => {
 })
 
 describe("transfer preview and estimates", () => {
-  test("shows the exact redacted text, digest and field lists", () => {
+  test("shows the exact redacted text (escaped placeholders marked), digest and field lists", () => {
     const p = fxEstimateCloud.transfer_preview!
     const m = html(<TransferPreviewView preview={p} />)
     assertInert(m)
     expect(m).toContain(p.payload_digest)
-    expect(m).toContain("process.cmd, host")
+    expect(m).toContain(p.fields_redacted[0])
     expect(m).toContain("<mark")
-    expect(m).toContain("&lt;user&gt;")
+    expect(m).toContain("\\u003cuser\\u003e")
   })
 
-  test("unknown cost and time are labelled unknown; locality is explicit", () => {
+  test("cost, time and locality are explicit; unknown stays unknown", () => {
     const cloud = html(<EstimateView e={fxEstimateCloud} />)
     expect(cloud).toContain("Cloud provider (data leaves this PC)")
-    expect(cloud).toContain("unknown (no price configured for this model)")
+    expect(cloud).toContain("$")
+    expect(cloud).toContain("unknown (no timing history")
     expect(cloud).toContain("required (ai.cloud_transfer)")
     const local = html(<EstimateView e={fxEstimateLocal} />)
     expect(local).toContain("Local model (stays on this PC)")
+    expect(local).toContain("unknown (no price configured for this model)")
     expect(local).toContain("not required")
   })
 })

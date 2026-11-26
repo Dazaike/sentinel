@@ -1,6 +1,6 @@
 /** Pure helpers over investigation evidence (no React). */
-import { verdict as verdictCheck, type Evidence, type InvestigationStatus, type Verdict } from "@/lib/v1/types"
-import { InvalidResponseError, parse } from "@/lib/v1/validate"
+import { contradiction as contradictionCheck, CONFIDENCE, VERDICTS, type Evidence, type InvestigationStatus, type Verdict } from "@/lib/v1/types"
+import { arr, InvalidResponseError, nullable, obj, oneOf, parse, str, unknownValue, withDefault } from "@/lib/v1/validate"
 
 export const STATUS_LABEL: Record<InvestigationStatus, string> = { open: "Open", in_progress: "In review", closed: "Closed" }
 
@@ -9,25 +9,65 @@ export const asRecord = (v: unknown): Record<string, unknown> | null => (typeof 
 /** Scalar as display text; objects and arrays are not scalars. */
 export const scalarText = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : null)
 
-/** Verdict carried by an `ai.*` evidence row, if one of the usual places holds a valid verdict. */
-export function evidenceVerdict(e: Evidence): Verdict | null {
-  const d = asRecord(e.data)
-  if (!d) return null
-  for (const candidate of [d.result, d.verdict, d]) {
-    if (!asRecord(candidate)) continue
-    try {
-      return parse(verdictCheck, candidate)
-    } catch (err) {
-      if (!(err instanceof InvalidResponseError)) throw err
-    }
+/** `ai.interpretation` evidence data (docs/api/ai.md "Analysis"): a summary that points at the full analysis. */
+const aiInterpretationData = obj({
+  analysis_id: str,
+  status: withDefault(str, ""),
+  verdict: oneOf(VERDICTS),
+  confidence: oneOf(CONFIDENCE),
+  summary: withDefault(str, ""),
+  provider_id: withDefault(nullable(str), null),
+  model: withDefault(nullable(str), null),
+  locality: withDefault(nullable(str), null),
+  evidence_digest: withDefault(nullable(str), null),
+  evidence_refs: withDefault(arr(str), []),
+})
+
+export function aiInterpretation(e: Evidence) {
+  if (e.kind !== "ai.interpretation") return null
+  try {
+    return parse(aiInterpretationData, e.data, "$.data")
+  } catch (err) {
+    if (err instanceof InvalidResponseError) return null
+    throw err
   }
-  return null
+}
+
+/** `intel.reputation` evidence data (docs/api/intel.md §4). */
+const intelData = obj({
+  research_id: withDefault(nullable(str), null),
+  indicator: withDefault(nullable(obj({ type: str, value: str })), null),
+  results: withDefault(arr(unknownValue), []),
+  sources: withDefault(arr(unknownValue), []),
+  contradictions: withDefault(arr(unknownValue), []),
+})
+
+export function intelEvidence(e: Evidence) {
+  if (!e.kind.startsWith("intel.")) return null
+  try {
+    return parse(intelData, e.data, "$.data")
+  } catch (err) {
+    if (err instanceof InvalidResponseError) return null
+    throw err
+  }
 }
 
 export interface Contradiction {
   text: string
   refs: string[]
   source: string
+}
+
+/** Plain-text description of a provider disagreement (`flagged_by` vs `not_flagged_by`), or the raw value. */
+export function contradictionText(c: unknown): string {
+  try {
+    const x = parse(contradictionCheck, c)
+    const who = (l: { provider: string; stale: boolean }[]) => l.map((p) => p.provider + (p.stale ? " (stale)" : "")).join(", ") || "nobody"
+    return `${x.indicator.type} ${x.indicator.value}: flagged by ${who(x.flagged_by)}; not flagged by ${who(x.not_flagged_by)}.${x.note ? " " + x.note : ""}`
+  } catch (err) {
+    if (!(err instanceof InvalidResponseError)) throw err
+    return scalarText(c) ?? JSON.stringify(c)
+  }
 }
 
 /** Contradictory evidence and unknowns gathered from the latest verdict and from current evidence rows. */
@@ -42,8 +82,7 @@ export function collectContradictions(evidence: Evidence[], latest: Verdict | nu
   for (const e of evidence) {
     const d = asRecord(e.data)
     if (!d || e.superseded_by) continue
-    if (Array.isArray(d.contradictions))
-      for (const c of d.contradictions.slice(0, 50)) contradictions.push({ text: scalarText(c) ?? JSON.stringify(c), refs: [e.id], source: e.kind })
+    if (Array.isArray(d.contradictions)) for (const c of d.contradictions.slice(0, 50)) contradictions.push({ text: contradictionText(c), refs: [e.id], source: e.kind })
     if (Array.isArray(d.missing_fields)) for (const m of d.missing_fields) if (typeof m === "string") unknowns.push(`${e.kind}: ${m} was not available`)
   }
   return { contradictions, unknowns }

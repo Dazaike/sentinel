@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   addUsage,
+  aiContextDigest,
   analysisFreshness,
-  bundleDigest,
   cacheState,
   extractIndicators,
   formatCost,
@@ -16,8 +16,13 @@ import {
   segmentRedactions,
   withinBudget,
 } from "./present"
-import { fxEstimateCloud, fxEstimateLocal } from "@/features/analysis/__fixtures__/analysis"
+import * as T from "./types"
+import { parse } from "./validate"
+import { contract } from "@/features/__fixtures__/captured/contract"
+import { fxAnalysis, fxEstimateCloud, fxEstimateLocal } from "@/features/analysis/__fixtures__/analysis"
 import { fxEvidence, FX_SHA } from "@/features/investigations/__fixtures__/investigation"
+
+const usage = (input_tokens: number, output_tokens: number, cost: number | null, price_known: boolean) => ({ input_tokens, output_tokens, cost, price_known, estimated: false, attempts: 1 })
 
 describe("estimates", () => {
   test("unknown price and time are shown as unknown, never zero", () => {
@@ -40,57 +45,60 @@ describe("budget", () => {
     expect(withinBudget({}, NO_SPEND, fxEstimateLocal).ok).toBe(true)
   })
   test("cost budgets cannot be enforced with unknown pricing", () => {
-    const r = withinBudget({ max_cost: 1 }, NO_SPEND, fxEstimateCloud)
+    const r = withinBudget({ max_cost: 1 }, NO_SPEND, { ...fxEstimateCloud, price_known: false, cost: null })
     expect(r.ok).toBe(false)
     expect(withinBudget({ max_cost: 1 }, NO_SPEND, priced).ok).toBe(true)
   })
   test("retries count earlier usage", () => {
-    const spent = addUsage(NO_SPEND, { input_tokens: 2000, output_tokens: 500, cost: 0.4, price_known: true })
+    const spent = addUsage(NO_SPEND, usage(2000, 500, 0.4, true))
     expect(withinBudget({ max_cost: 1 }, spent, priced).ok).toBe(true)
-    const twice = addUsage(spent, { input_tokens: 2000, output_tokens: 500, cost: 0.4, price_known: true })
+    const twice = addUsage(spent, usage(2000, 500, 0.4, true))
     expect(withinBudget({ max_cost: 1 }, twice, priced).ok).toBe(false)
     expect(withinBudget({ max_tokens: 5000 }, twice, fxEstimateCloud).ok).toBe(false)
     expect(withinBudget({ max_tokens: 10000 }, twice, fxEstimateCloud).ok).toBe(true)
   })
   test("unknown cost in an earlier run blocks cost-budget retries", () => {
-    const spent = addUsage(NO_SPEND, { input_tokens: 10, output_tokens: 10, cost: null, price_known: false })
+    const spent = addUsage(NO_SPEND, usage(10, 10, null, false))
     expect(withinBudget({ max_cost: 5 }, spent, priced).ok).toBe(false)
   })
 })
 
 describe("redaction preview", () => {
-  test("marks placeholders as segments of plain text", () => {
+  test("marks placeholders (raw and JSON-escaped) as segments of plain text", () => {
     expect(segmentRedactions("C:\\Users\\<user>\\x <b>bold</b> <redacted>")).toEqual([
       { text: "C:\\Users\\", redacted: false },
       { text: "<user>", redacted: true },
       { text: "\\x <b>bold</b> ", redacted: false },
       { text: "<redacted>", redacted: true },
     ])
+    expect(segmentRedactions('"--password=\\u003credacted\\u003e"')).toEqual([
+      { text: '"--password=', redacted: false },
+      { text: "\\u003credacted\\u003e", redacted: true },
+      { text: '"', redacted: false },
+    ])
   })
-  test("summary counts bytes, lines and redactions of the exact preview", () => {
-    const s = previewSummary(fxEstimateCloud.transfer_preview!)
-    expect(s.lines).toBe(5)
-    expect(s.placeholders).toBe(3)
-    expect(s.redacted).toEqual(["process.cmd", "host"])
-    expect(s.bytes).toBe(new TextEncoder().encode(fxEstimateCloud.transfer_preview!.preview_text).length)
+  test("summary of the real (captured) cloud preview counts its redaction marks", () => {
+    const p = fxEstimateCloud.transfer_preview!
+    const s = previewSummary(p)
+    expect(p.redacted).toBe(true)
+    expect(s.placeholders).toBeGreaterThan(0)
+    expect(s.redacted).toEqual(p.fields_redacted)
+    expect(s.bytes).toBe(new TextEncoder().encode(p.preview_text).length)
   })
 })
 
 describe("freshness", () => {
-  test("bundle digest matches the server definition (sha256 of canonical sorted [[id,digest]])", async () => {
-    const d = await bundleDigest([
-      { id: "ev_b", digest: "2", superseded_by: null },
-      { id: "ev_a", digest: "1", superseded_by: null },
-      { id: "ev_c", digest: "3", superseded_by: "ev_d" },
-    ])
-    const expected = new Bun.CryptoHasher("sha256").update('[["ev_a","1"],["ev_b","2"]]').digest("hex")
-    expect(d).toBe(expected)
-  })
-  test("analysis freshness", () => {
-    expect(analysisFreshness({ evidence_digest: "x", created_at: "2026-01-01T00:20:00.000Z" }, fxEvidence, "x")).toBe("current")
-    expect(analysisFreshness({ evidence_digest: "x", created_at: "2026-01-01T00:01:00.000Z" }, fxEvidence, "y")).toBe("stale")
-    // Only model output is newer than this analysis.
-    expect(analysisFreshness({ evidence_digest: "x", created_at: "2026-01-01T00:06:00.000Z" }, fxEvidence, "y")).toBe("unknown")
+  test("aiContextDigest reproduces the evidence_digest the real AI package recorded", async () => {
+    const all = parse(T.paged(T.evidence), contract.investigation_evidence.body).items
+    // The captured explain ran when only the snapshot existed; intel and AI evidence came later.
+    const atExplainTime = all.filter((e) => e.kind.startsWith("observation."))
+    expect(await aiContextDigest(atExplainTime, "quick")).toBe(fxAnalysis.evidence_digest!)
+    // Evidence present when the analysis was created (its own ai.interpretation is excluded by kind).
+    expect(await aiContextDigest(all.filter((e) => e.created_at <= fxAnalysis.created_at || e.kind.startsWith("ai.")), "quick")).toBe(fxAnalysis.evidence_digest!)
+    const now = await aiContextDigest(all, "quick")
+    expect(analysisFreshness(fxAnalysis, now)).toBe("stale")
+    expect(analysisFreshness(fxAnalysis, fxAnalysis.evidence_digest)).toBe("current")
+    expect(analysisFreshness(fxAnalysis, null)).toBe("unknown")
   })
   test("intel cache state", () => {
     expect(cacheState({ status: "ok", stale: false, expires_at: "2099-01-01T00:00:00Z" })).toBe("fresh")

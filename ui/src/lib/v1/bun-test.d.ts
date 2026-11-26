@@ -1,10 +1,6 @@
 // Minimal typings for Bun's built-in test runner so `tsc -b` can type-check `*.test.ts(x)` without adding
 // `bun-types` to package.json. Only the matchers these tests use are declared. If the lead adds `bun-types`,
 // delete this file.
-declare const Bun: {
-  CryptoHasher: new (algorithm: "sha256") => { update(data: string): { digest(encoding: "hex"): string } }
-}
-
 declare module "bun:test" {
   type TestFn = () => void | Promise<unknown>
   interface AsyncMatchers {

@@ -11,7 +11,6 @@ import { Spinner } from "@/components/ui/spinner"
 import { Icon } from "@/components/common"
 import { describeError } from "@/lib/v1/errors"
 import { LOCALITY_LABEL } from "@/lib/v1/present"
-import type { Locality } from "@/lib/v1/types"
 import { cn } from "@/lib/utils"
 
 export function ErrorNotice({ error, onRetry, className }: { error: unknown; onRetry?: () => void; className?: string }) {
@@ -22,8 +21,20 @@ export function ErrorNotice({ error, onRetry, className }: { error: unknown; onR
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium">{d.title}</div>
         <div className="mt-0.5 text-xs break-words text-muted-foreground">{d.message}</div>
+        {d.fields.length > 0 && (
+          <ul className="mt-1 grid gap-0.5 text-[11px] text-muted-foreground">
+            {d.fields.map((f, i) => (
+              <li key={i} className="break-words">
+                <span className="font-mono text-foreground">{f.code}</span>
+                {f.path && <span className="font-mono"> {f.path}</span>}
+                {f.message && `: ${f.message}`}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="mt-1 font-mono text-[10px] text-muted-foreground">
           {d.code}
+          {d.reason && ` (${d.reason})`}
           {d.requestId && ` · ${d.requestId}`}
         </div>
       </div>
@@ -130,7 +141,7 @@ export function Tag({ children, tone, className }: { children: ReactNode; tone?:
   )
 }
 
-export function LocalityTag({ locality }: { locality: Locality }) {
+export function LocalityTag({ locality }: { locality: "local" | "cloud" | "mixed" }) {
   return (
     <Tag tone={locality === "cloud" ? "med" : "ok"} className="uppercase">
       <span className="sr-only">{LOCALITY_LABEL[locality]}</span>

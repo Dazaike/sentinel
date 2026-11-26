@@ -1,12 +1,12 @@
 import type { ReactNode } from "react"
 import { SevBadge } from "@/components/sev"
+import { AiPanel } from "@/features/analysis/AiPanel"
 import { AnalysisMeta, VerdictView } from "@/features/analysis/views"
-import { ExplainPanel } from "@/features/analysis/ExplainPanel"
 import { JobStateTag } from "@/features/analysis/JobProgress"
 import { ErrorNotice, H3, Loading, Muted, Tag } from "@/features/shared/kit"
 import { fmtTime } from "@/lib/format"
 import { analysisFreshness, TRUST_LABEL, type Freshness } from "@/lib/v1/present"
-import { TRUST_CLASSES, type Analysis, type Evidence, type Investigation, type Job } from "@/lib/v1/types"
+import { analysisResult, TRUST_CLASSES, type Analysis, type Evidence, type Investigation, type Job } from "@/lib/v1/types"
 import type { V1Error } from "@/lib/v1/errors"
 
 function Card({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
@@ -57,25 +57,59 @@ export function RuleSeverityCard({ inv }: { inv: Investigation }) {
 }
 
 const FRESH_TEXT: Record<Freshness, { label: string; tone?: "med" | "ok"; hint: string }> = {
-  current: { label: "current", tone: "ok", hint: "Based on exactly the evidence this investigation has now." },
-  stale: { label: "stale", tone: "med", hint: "New or corrected evidence arrived after this analysis. Run it again to include it." },
-  unknown: { label: "freshness unknown", hint: "The evidence set changed since this analysis, but only with model output, or not all evidence could be loaded." },
+  current: { label: "current", tone: "ok", hint: "Based on exactly the evidence the model would see now." },
+  stale: { label: "stale", tone: "med", hint: "The evidence the model would see has changed since this analysis (new, corrected or superseded evidence). Run it again to include it." },
+  unknown: { label: "freshness unknown", hint: "Not all evidence could be loaded, so it cannot be checked whether the analysis is still current." },
 }
 
-function AiCard({ analyses, evidence, digest, error, loading, onEvidence }: { analyses: Analysis[]; evidence: Evidence[]; digest: string | null; error: V1Error | null; loading: boolean; onEvidence: (id: string) => void }) {
-  const latest = analyses.find((a) => a.result)
-  const fresh = latest ? analysisFreshness(latest, evidence, digest) : null
+function AiCard({
+  analyses,
+  evidence,
+  digests,
+  error,
+  loading,
+  onEvidence,
+}: {
+  analyses: Analysis[]
+  evidence: Evidence[]
+  digests: Record<string, string>
+  error: V1Error | null
+  loading: boolean
+  onEvidence: (id: string) => void
+}) {
+  // Latest explain analysis that produced a result; failed ones are listed with their reason instead.
+  const explains = analyses.filter((a) => a.kind === "ai.explain")
+  const latest = explains.find((a) => a.result !== null && a.result !== undefined)
+  const lastFailed = explains[0] && explains[0] !== latest && explains[0].failure ? explains[0] : null
+  const r = latest ? analysisResult(latest) : null
+  const fresh = latest ? analysisFreshness(latest, latest.mode ? (digests[latest.mode] ?? null) : null) : null
   return (
     <Card
       title="AI second opinion"
-      aside={fresh && <span title={FRESH_TEXT[fresh].hint}><Tag tone={FRESH_TEXT[fresh].tone}>{FRESH_TEXT[fresh].label}</Tag></span>}
+      aside={
+        fresh && (
+          <span title={FRESH_TEXT[fresh].hint}>
+            <Tag tone={FRESH_TEXT[fresh].tone}>{FRESH_TEXT[fresh].label}</Tag>
+          </span>
+        )
+      }
     >
       {error && <ErrorNotice error={error} />}
       {loading && !latest && <Loading label="Loading analyses…" />}
-      {!loading && !latest && <Muted>Not analyzed yet. An AI verdict is advisory only and never changes rule severity.</Muted>}
-      {latest?.result && (
+      {!loading && !latest && !error && <Muted>Not analyzed yet. An AI verdict is advisory only and never changes rule severity.</Muted>}
+      {lastFailed?.failure && (
+        <p className="mb-2 text-xs text-high">
+          The latest run failed ({fmtTime(lastFailed.created_at)}): <span className="font-mono">{lastFailed.failure.code}</span> {lastFailed.failure.message}
+        </p>
+      )}
+      {latest && r && (
         <>
-          <VerdictView v={latest.result} onEvidence={onEvidence} knownEvidence={new Set(evidence.map((e) => e.id))} />
+          {r.kind === "verdict" ? (
+            <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={new Set(evidence.map((e) => e.id))} />
+          ) : (
+            <p className="text-xs text-high">The stored result did not pass validation and is not shown{r.kind === "invalid" ? ` (${r.error})` : ""}.</p>
+          )}
+          {latest.status === "partial" && <p className="mt-1 text-[11px] text-med">Partial result: some claims were removed because they cited evidence that does not exist.</p>}
           <details className="mt-2">
             <summary className="cursor-pointer text-[11px] text-muted-foreground">Model, version and usage · {fmtTime(latest.created_at)}</summary>
             <AnalysisMeta a={latest} />
@@ -128,7 +162,7 @@ function Completeness({ evidence }: { evidence: Evidence[] }) {
 export function OverviewTab({
   inv,
   evidence,
-  digest,
+  digests,
   analyses,
   jobs,
   aiError,
@@ -138,7 +172,7 @@ export function OverviewTab({
 }: {
   inv: Investigation
   evidence: Evidence[]
-  digest: string | null
+  digests: Record<string, string>
   analyses: Analysis[]
   jobs: Job[]
   aiError: V1Error | null
@@ -153,9 +187,9 @@ export function OverviewTab({
         <RuleSeverityCard inv={inv} />
         <Completeness evidence={evidence} />
       </div>
-      <AiCard analyses={analyses} evidence={evidence} digest={digest} error={aiError} loading={aiLoading} onEvidence={onEvidence} />
-      <Card title="Ask for an AI explanation">
-        <ExplainPanel investigationId={inv.id} onAnalysis={onAnalysis} />
+      <AiCard analyses={analyses} evidence={evidence} digests={digests} error={aiError} loading={aiLoading} onEvidence={onEvidence} />
+      <Card title="Ask the AI">
+        <AiPanel investigationId={inv.id} analyses={analyses} onAnalysis={onAnalysis} onEvidence={onEvidence} known={new Set(evidence.map((e) => e.id))} />
       </Card>
       {jobs.length > 0 && (
         <section aria-label="Jobs">

@@ -86,11 +86,41 @@ const APPROVAL_REASONS: Record<string, string> = {
   not_found: "it does not exist",
 }
 
+/** 409 `conflict` reasons (rules, docs/api/rules.md §2) and 402 `budget_exceeded` reasons (AI) with what to do next. */
+const CONFLICT_REASONS: Record<string, string> = {
+  not_open: "This proposal was already decided. Reload to see its current status.",
+  proposal_expired: "This proposal expired (pending proposals expire after 7 days). Submit it again if it is still needed.",
+  stale_preview: "The preview is missing, expired (15 minutes) or outdated. Preview the proposal again, then accept.",
+  rule_revision_changed: "The rules changed since the preview (another exception was accepted, rolled back or expired). Preview again.",
+  duplicate_exception: "An active exception for this rule and file hash already exists.",
+  not_active: "This exception is no longer active, so there is nothing to roll back.",
+  unknown_rule: "The proposal's rule no longer exists or can no longer take exceptions.",
+  insufficient_budget: "The budget is too small for this run (fewer than 256 output tokens fit). Raise the budget.",
+  price_unknown: "A cost budget is set but this model's price is unknown, so the cost cannot be capped. Use a token budget or set a price.",
+}
+
+export interface FieldError {
+  path: string
+  code: string
+  message: string
+}
+
+/** `details.errors` of a 422 `validation_failed` (e.g. rule proposal codes such as `rule_not_exceptable`). */
+export function fieldErrors(e: unknown): FieldError[] {
+  const list = e instanceof V1Error ? e.details?.errors : undefined
+  if (!Array.isArray(list)) return []
+  return list
+    .filter(isObj)
+    .slice(0, 20)
+    .map((x) => ({ path: typeof x.path === "string" ? x.path : "", code: typeof x.code === "string" ? x.code : "", message: typeof x.message === "string" ? x.message.slice(0, 500) : "" }))
+}
+
 /** Display text for any error. `invalid_response` keeps its JSON path so stale/incompatible backends are diagnosable. */
-export function describeError(e: unknown): { title: string; message: string; code: string; requestId: string | null } {
+export function describeError(e: unknown): { title: string; message: string; code: string; requestId: string | null; reason: string | null; fields: FieldError[] } {
   const err = toV1Error(e)
   let message = err.message
   if (err.code === "approval_invalid" && err.reason && APPROVAL_REASONS[err.reason]) message = `The approval cannot be used: ${APPROVAL_REASONS[err.reason]}.`
+  if ((err.code === "conflict" || err.code === "budget_exceeded") && err.reason && CONFLICT_REASONS[err.reason]) message = CONFLICT_REASONS[err.reason]
   if (err.code === "invalid_response") message = `The server answered in an unexpected shape (${err.message}). The backend may be older or newer than this UI.`
-  return { title: TITLES[err.code] ?? "Request failed", message, code: err.code, requestId: err.requestId }
+  return { title: TITLES[err.code] ?? "Request failed", message, code: err.code, requestId: err.requestId, reason: err.reason, fields: fieldErrors(err) }
 }

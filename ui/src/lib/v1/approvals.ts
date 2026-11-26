@@ -1,13 +1,16 @@
 /**
- * Approval boundary (LEDGER §5/§7). The UI may only request an approval (`POST /approvals` with
- * `confirm: true`) after an explicit user confirmation, and may only call a privileged endpoint with an
- * approval that is active, unexpired and issued for that action. The server re-checks everything; these
- * guards make sure the UI never even tries the wrong thing (e.g. on model output or on opening a drawer).
+ * Approval boundary (LEDGER §5/§7). The UI requests an approval (`POST /approvals`) only after an explicit user
+ * confirmation, and only with the binder input the owning backend prepared:
+ * - `ai.cloud_transfer`: the estimate's `approval_request`, verbatim (docs/api/ai.md "Cloud approval flow").
+ * - `intel.lookup`: `details.{action,target,params}` of the research endpoint's 403 `approval_required`.
+ * - `rules.accept` / `rules.rollback`: `{proposal_id}+{preview_id}` / `{exception_id}+{}` (docs/api/rules.md §2).
+ * Privileged endpoints are then called with the same parameters plus `approval_id`. The server re-checks
+ * everything; these guards make sure the UI never tries otherwise (e.g. on model output or on opening a drawer).
  */
-import { anyObject, type ExplainRequest } from "./api"
+import type { ChatRequest, CompareRequest, ExplainRequest } from "./api"
 import { v1, type V1Client } from "./client"
 import { V1Error } from "./errors"
-import { approvalEnvelope, type Approval, type Estimate, type Indicator } from "./types"
+import { acceptResult, approvalEnvelope, rollbackResult, type Approval, type ApprovalRequest, type Estimate, type IntelApprovalNeeded } from "./types"
 
 export class ApprovalBoundaryError extends V1Error {
   constructor(message: string) {
@@ -30,6 +33,7 @@ export interface ApprovalDraft {
   params: Record<string, unknown>
 }
 
+/** `POST /approvals {action, target, params, confirm: true}`; refuses without a user confirmation. */
 export async function issueApproval(draft: ApprovalDraft, confirmation: UserConfirmation | null | undefined, client?: V1Client): Promise<Approval> {
   if (confirmation?.confirmed !== true) throw new ApprovalBoundaryError("An approval can only be requested after you confirm it.")
   const r = await (client ?? v1()).post("/approvals", { action: draft.action, target: draft.target, params: draft.params, confirm: true }, approvalEnvelope)
@@ -53,29 +57,79 @@ function requireUsable(a: Approval | null | undefined, action: string, now?: num
   return a!
 }
 
-// ---------------------------------------------------------------- binder inputs (server recomputes the binding)
+// ---------------------------------------------------------------- AI (ai.cloud_transfer)
 
-export const CLOUD_ACTION = "ai.cloud_transfer"
+/**
+ * A run needs an approval when the server says so, or (defensively) when anything non-local would be sent
+ * without a cache hit. A cloud estimate without an `approval_request` cannot be run at all.
+ */
+export const needsApproval = (e: Pick<Estimate, "requires_approval" | "locality" | "cache">) =>
+  e.requires_approval || (e.locality !== "local" && !e.cache.hit)
 
-/** Cloud never runs without approval, whatever the estimate says. */
-export const needsApproval = (e: Estimate) => e.requires_approval || e.locality === "cloud"
-export const approvalActionFor = (e: Estimate) => e.approval_action ?? CLOUD_ACTION
+/** The server-prepared approval request, exactly as received (only `confirm: true` is normalized). */
+export function cloudApprovalDraft(e: Pick<Estimate, "approval_request" | "requires_approval" | "locality" | "cache">): ApprovalDraft {
+  const r: ApprovalRequest | null = e.approval_request
+  if (!r) throw new ApprovalBoundaryError("The server did not prepare an approval request for this cloud transfer, so it cannot be sent.")
+  return { action: r.action, target: r.target, params: r.params }
+}
 
-export function draftExplainApproval(req: Omit<ExplainRequest, "approval_id">, e: Estimate): ApprovalDraft {
+const paramStr = (p: Record<string, unknown>, k: string) => (typeof p[k] === "string" ? (p[k] as string) : undefined)
+
+/**
+ * Explain body. Approval-gated runs take provider/model/mode/budget from the approved request (so the request
+ * matches what was bound) plus `approval_id`; local runs never carry an approval.
+ */
+export function explainBody(req: ExplainRequest, e: Estimate, approval: Approval | null, now?: number): ExplainRequest {
+  // Local runs never carry an approval (undefined keys are dropped by JSON serialization).
+  if (!needsApproval(e)) return { ...req, approval_id: undefined }
+  const draft = cloudApprovalDraft(e)
+  const a = requireUsable(approval, draft.action, now)
+  const p = draft.params
   return {
-    action: approvalActionFor(e),
-    target: { investigation_id: req.investigation_id },
-    params: { provider_id: req.provider_id, model: req.model, budget: req.budget, payload_digest: e.transfer_preview?.payload_digest ?? null },
+    investigation_id: req.investigation_id,
+    provider_id: paramStr(p, "provider_id") ?? req.provider_id,
+    model: paramStr(p, "model") ?? req.model,
+    mode: (paramStr(p, "mode") as ExplainRequest["mode"]) ?? req.mode,
+    budget: (p.budget as ExplainRequest["budget"]) ?? req.budget,
+    approval_id: a.id,
   }
 }
 
-export function draftIntelApproval(investigationId: string | undefined, indicators: Indicator[], providers: string[]): ApprovalDraft {
+export function chatBody(req: ChatRequest, e: Estimate, approval: Approval | null, now?: number): ChatRequest {
+  if (!needsApproval(e)) return { ...req, approval_id: undefined }
+  const draft = cloudApprovalDraft(e)
+  const a = requireUsable(approval, draft.action, now)
+  const p = draft.params
   return {
-    action: "intel.lookup",
-    target: investigationId ? { investigation_id: investigationId } : {},
-    params: { indicators: indicators.map((i) => ({ type: i.type, value: i.value })), providers: [...providers].sort() },
+    message: paramStr(p, "message") ?? req.message,
+    provider_id: paramStr(p, "provider_id") ?? req.provider_id,
+    model: paramStr(p, "model") ?? req.model,
+    mode: (paramStr(p, "mode") as ChatRequest["mode"]) ?? req.mode,
+    budget: (p.budget as ChatRequest["budget"]) ?? req.budget,
+    approval_id: a.id,
   }
 }
+
+export function compareBody(req: CompareRequest, e: Estimate, approval: Approval | null, now?: number): CompareRequest {
+  if (!needsApproval(e)) return { ...req, approval_id: undefined }
+  const draft = cloudApprovalDraft(e)
+  const a = requireUsable(approval, draft.action, now)
+  const p = draft.params
+  return {
+    investigation_id: req.investigation_id,
+    targets: Array.isArray(p.targets) ? (p.targets as CompareRequest["targets"]) : req.targets,
+    mode: (paramStr(p, "mode") as CompareRequest["mode"]) ?? req.mode,
+    budget: (p.budget as CompareRequest["budget"]) ?? req.budget,
+    approval_id: a.id,
+  }
+}
+
+// ---------------------------------------------------------------- intel (intel.lookup)
+
+/** The binder input from the research endpoint's `approval_required` details, verbatim. */
+export const intelApprovalDraft = (d: IntelApprovalNeeded): ApprovalDraft => ({ action: d.action, target: d.target, params: d.params })
+
+// ---------------------------------------------------------------- rules
 
 export const draftAcceptApproval = (proposalId: string, previewId: string): ApprovalDraft => ({
   action: "rules.accept",
@@ -85,18 +139,6 @@ export const draftAcceptApproval = (proposalId: string, previewId: string): Appr
 
 export const draftRollbackApproval = (exceptionId: string): ApprovalDraft => ({ action: "rules.rollback", target: { exception_id: exceptionId }, params: {} })
 
-// ---------------------------------------------------------------- guarded submissions
-
-/**
- * Explain request body. Cloud (or anything the estimate marks as needing approval) requires a usable
- * approval for the estimate's action; local requests never carry one.
- */
-export function explainBody(req: Omit<ExplainRequest, "approval_id">, e: Estimate, approval: Approval | null, now?: number): ExplainRequest {
-  if (!needsApproval(e)) return { ...req }
-  const a = requireUsable(approval, approvalActionFor(e), now)
-  return { ...req, approval_id: a.id }
-}
-
 export async function acceptProposal(
   proposalId: string,
   args: { previewId: string | null | undefined; approval: Approval | null; confirmation: UserConfirmation | null | undefined },
@@ -105,11 +147,11 @@ export async function acceptProposal(
   if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Accepting a rule change needs your explicit confirmation.")
   if (!args.previewId) throw new ApprovalBoundaryError("Preview the proposal before accepting it.")
   const a = requireUsable(args.approval, "rules.accept")
-  return (client ?? v1()).post(`/rule-proposals/${encodeURIComponent(proposalId)}/accept`, { approval_id: a.id, preview_id: args.previewId }, anyObject)
+  return (client ?? v1()).post(`/rule-proposals/${encodeURIComponent(proposalId)}/accept`, { approval_id: a.id, preview_id: args.previewId }, acceptResult)
 }
 
 export async function rollbackException(exceptionId: string, args: { approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
   if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Rolling back needs your explicit confirmation.")
   const a = requireUsable(args.approval, "rules.rollback")
-  return (client ?? v1()).post(`/rules/${encodeURIComponent(exceptionId)}/rollback`, { approval_id: a.id }, anyObject)
+  return (client ?? v1()).post(`/rules/${encodeURIComponent(exceptionId)}/rollback`, { approval_id: a.id }, rollbackResult)
 }
