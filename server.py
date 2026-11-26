@@ -704,6 +704,19 @@ def v1_dispatch(h):
     return V1.handle(h)
 
 
+# The token-bearing dashboard page: no framing (clickjacking of approval dialogs), no plugins, no foreign script or
+# connections. Styles need 'unsafe-inline' (Radix injects a <style>; React sets style attributes). The built UI has no
+# inline script; the legacy single-file fallback does, so only it gets 'unsafe-inline' for scripts.
+UI_CSP = ("default-src 'self'; script-src 'self'{script}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+          "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+          "frame-ancestors 'none'")
+
+
+def page_headers(legacy_page=False):
+    return {"Content-Security-Policy": UI_CSP.format(script=" 'unsafe-inline'" if legacy_page else ""),
+            "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+
+
 # ---------------------------------------------------------------- HTTP
 
 class H(BaseHTTPRequestHandler):
@@ -734,10 +747,12 @@ class H(BaseHTTPRequestHandler):
         dist = os.path.join(ROOT, "ui", "dist")
         if u.path == "/":
             page = os.path.join(dist, "index.html")
-            if not os.path.isfile(page):  # UI not built: fall back to the single-file dashboard
+            legacy_page = not os.path.isfile(page)
+            if legacy_page:  # UI not built: fall back to the single-file dashboard (inline script + onclick handlers)
                 page = os.path.join(ROOT, "index.html")
             with open(page, "rb") as fh:
-                return self._send(200, fh.read().replace(b"__TOKEN__", TOKEN.encode()), "text/html; charset=utf-8")
+                return self._send(200, fh.read().replace(b"__TOKEN__", TOKEN.encode()), "text/html; charset=utf-8",
+                                  headers=page_headers(legacy_page))
         if u.path.startswith("/assets/"):
             base = os.path.realpath(os.path.join(dist, "assets"))
             f = os.path.realpath(os.path.join(base, u.path[len("/assets/"):]))
@@ -746,7 +761,8 @@ class H(BaseHTTPRequestHandler):
             types = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".woff": "font/woff",
                      ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json"}
             with open(f, "rb") as fh:
-                return self._send(200, fh.read(), types.get(os.path.splitext(f)[1].lower(), "application/octet-stream"))
+                return self._send(200, fh.read(), types.get(os.path.splitext(f)[1].lower(), "application/octet-stream"),
+                                  headers={"X-Content-Type-Options": "nosniff"})
         if self.headers.get("X-Token") != TOKEN:
             return self._send(403, {"error": "token"})
         if u.path == "/api/live":
