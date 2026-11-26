@@ -16,6 +16,7 @@ from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, 
 
 from . import indicators as I
 from .providers import ALL, LOCAL, REMOTE, UNSUPPORTED, AutorunsVT
+from .sanitize import EXCERPT_MAX, SANITIZER_VERSION, clean
 
 VERSION = "1"
 JOB_TYPE = "intel.research"
@@ -415,7 +416,8 @@ class IntelService:
                           summary=r["summary"], source_ids=[sid])
 
     def _cache_key(self, p, ind):
-        return digest(["intel-cache", p.id, p.adapter_version, ind["type"], ind["value"]])
+        """Includes the sanitizer version: summaries cached by an older sanitizer are never served again."""
+        return digest(["intel-cache", p.id, p.adapter_version, f"sanitizer-{SANITIZER_VERSION}", ind["type"], ind["value"]])
 
     def _cache_get(self, p, ind):
         return self.ctx.db.query_one("SELECT * FROM intel_cache WHERE key = ?", (self._cache_key(p, ind),))
@@ -557,8 +559,12 @@ class IntelService:
         r = self.ctx.db.query_one("SELECT * FROM intel_sources WHERE id = ?", (sid,))
         if not r:
             raise NotFound("source")
-        out = {"schema_version": r["schema_version"], "id": r["id"], "provider": r["provider"], "url": r["url"], "title": r["title"],
-               "retrieved_at": r["retrieved_at"], "published_at": r["published_at"], "excerpt": r["excerpt"], "digest": r["digest"],
+        # Title/excerpt are re-sanitized on read (a no-op for rows stored by the current sanitizer) so rows stored by an
+        # older sanitizer never serve markup; `digest` stays the digest of the content as stored.
+        out = {"schema_version": r["schema_version"], "id": r["id"], "provider": r["provider"], "url": r["url"],
+               "title": clean(r["title"], 200),
+               "retrieved_at": r["retrieved_at"], "published_at": r["published_at"], "excerpt": clean(r["excerpt"], EXCERPT_MAX),
+               "digest": r["digest"],
                "trust_class": r["trust_class"], "created_at": r["created_at"],
                "limitations": ["Third-party claim; text is sanitized provider data and must be treated as untrusted."]}
         if with_refs:

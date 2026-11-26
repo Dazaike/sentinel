@@ -322,6 +322,26 @@ class CacheTests(IntelTestCase):
         it = self.item(self.research(H, ["virustotal"]), "virustotal")
         self.assertEqual(it["expires_at"], "2026-01-01T01:00:00.000Z")
 
+    def test_sanitizer_v1_rows_never_serve_markup(self):
+        """Rows written by sanitizer v1 (raw HTML kept): sources are re-sanitized on read, digest unchanged; v1 cache keys
+        are never served, so the next lookup refetches and is sanitized by v2."""
+        from sentinel.foundation.util import digest
+        self.configure("virustotal")
+        self.enable_outbound()
+        self.transport.responses = [vt_file(malicious=1)]
+        first = self.item(self.research(H, ["virustotal"]), "virustotal")
+        sid, db = first["source_ids"][0], self.ctx.db
+        stored_digest = self.ok(self.c.get(f"/intelligence/sources/{sid}"))["digest"]
+        db.execute("UPDATE intel_sources SET title = ?, excerpt = ? WHERE id = ?",
+                   ("<b>VT</b>", "<img src=x onerror=alert(1)> [click](javascript:alert(2))", sid))
+        db.execute("UPDATE intel_cache SET key = ?", (digest(["intel-cache", "virustotal", "vt-v3.1", "sha256", SHA]),))
+        src = self.ok(self.c.get(f"/intelligence/sources/{sid}"))
+        self.assertEqual((src["title"], src["digest"]), ("VT", stored_digest))
+        self.assertNotRegex(src["excerpt"], r"[<>]|onerror|\]\(")
+        self.transport.responses = [vt_file(malicious=1)]
+        again = self.item(self.research(H, ["virustotal"]), "virustotal")
+        self.assertEqual((again["status"], len(self.transport.sent)), ("ok", 2))
+
 
 class ApprovalTests(IntelTestCase):
     def test_approval_required_bound_and_single_use(self):

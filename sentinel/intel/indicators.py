@@ -6,7 +6,7 @@ because looking them up would leak internal topology and could never produce mea
 """
 import ipaddress
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from sentinel.foundation.outbound import address_problem
 
@@ -22,6 +22,13 @@ _TEXT_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u20
 # Special-use / private-namespace TLDs: never publicly resolvable, so a lookup could only leak internal names.
 SPECIAL_TLDS = frozenset({"localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp", "private",
                           "arpa", "test", "invalid", "example", "onion", "alt"})
+# full_url mode (QA-04): a query parameter is sent only if its name is on this allow-list and its value is short and plain;
+# any other parameter is dropped. A name that looks secret-bearing rejects the whole URL (``sensitive_url``).
+SAFE_QUERY_NAMES = frozenset({"id", "file", "filename", "name", "page", "type", "format", "ext", "v", "ver", "version",
+                              "lang", "dl", "download"})
+_SAFE_QUERY_VALUE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+_SECRET_QUERY_NAME = re.compile(r"auth|token|secret|pass|pwd|key|sig|session|sess|sid|code|cred|jwt|bearer|cookie|otp|"
+                                r"nonce|ticket|hmac|saml|oauth|access|login|user|mail|phone|account|private")
 
 
 class IndicatorError(ValueError):
@@ -79,9 +86,23 @@ def _host(host):
     return "ip", normalize_ip(host)
 
 
+def _full_url_query(query):
+    """Allow-listed ``name=value`` pairs of ``query`` (raw form kept), or IndicatorError for a secret-looking name."""
+    kept = []
+    for piece in query.split("&"):
+        name, _, value = piece.partition("=")
+        name = unquote_plus(name).lower()
+        if _SECRET_QUERY_NAME.search(re.sub(r"[^a-z0-9]", "", name)):
+            raise IndicatorError("sensitive_url", "URL has a query parameter that may carry a secret (token, key, signature, "
+                                                  "session, credentials); look up the host instead")
+        if name in SAFE_QUERY_NAMES and _SAFE_QUERY_VALUE.fullmatch(value):
+            kept.append(piece)
+    return "&".join(kept)
+
+
 def normalize_url(value, mode="host"):
     """Returns ``(type, value)``. ``host`` mode reduces the URL to its host (domain/ip); ``full_url`` keeps
-    scheme/host/port/path/query with userinfo and fragment stripped."""
+    scheme/host/port/path plus only allow-listed query parameters, with userinfo and fragment stripped."""
     if mode not in URL_MODES:
         raise IndicatorError("invalid_mode", "mode must be host or full_url")
     if len(value) > MAX_URL or _BAD_CHARS.search(value):
@@ -102,8 +123,8 @@ def normalize_url(value, mode="host"):
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != (443 if scheme == "https" else 80):
         netloc += f":{port}"
-    out = f"{scheme}://{netloc}{u.path or '/'}" + (f"?{u.query}" if u.query else "")
-    return "url", out
+    query = _full_url_query(u.query)
+    return "url", f"{scheme}://{netloc}{u.path or '/'}" + (f"?{query}" if query else "")
 
 
 def normalize_text(value):
