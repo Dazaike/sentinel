@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 
-from sentinel.foundation.errors import ApiError, ApprovalInvalid
+from sentinel.foundation.errors import ApiError, ApprovalInvalid, NotFound
 from sentinel.foundation.policy import Binding
 from tests.support import AppEnv, ManualClock
 
@@ -91,8 +91,8 @@ class ApprovalTests(unittest.TestCase):
     def test_wrong_scope_and_action(self):
         a = self.issue().json()["approval"]
         self.assertEqual(self.reason(a["id"], params={"scope": "artifact:other", "provider": "fixture"}), "wrong_scope")
-        self.ctx.policy.register_binder("deep.code_transfer", artifact_binder, params_schema=TARGET_SCHEMA)
-        self.assertEqual(self.reason(a["id"], action="deep.code_transfer"), "wrong_action")
+        self.ctx.policy.register_binder("rules.rollback", artifact_binder, params_schema=TARGET_SCHEMA)
+        self.assertEqual(self.reason(a["id"], action="rules.rollback"), "wrong_action")
         self.assertEqual(self.reason(a["id"], params={"scope": self.params["scope"], "provider": "other"}), "binding_mismatch")
         self.assertEqual(self.consume(a["id"])["status"], "consumed")  # failures did not consume it
 
@@ -103,6 +103,13 @@ class ApprovalTests(unittest.TestCase):
             with self.assertRaises(ApprovalInvalid) as cm:
                 other.ctx.approvals.consume(a["id"], action="intel.lookup", target=self.target, params=self.params)
             self.assertEqual(cm.exception.details["reason"], "wrong_session")
+
+    def test_get_is_scoped_to_the_current_session(self):
+        a = self.issue().json()["approval"]
+        self.assertEqual(self.c.get(f"/approvals/{a['id']}").json()["status"], "active")
+        with AppEnv(data_dir=self.env.data_dir, serve=False, clock=self.clock) as other:  # new run, new token
+            with self.assertRaises(NotFound):
+                other.ctx.approvals.get(a["id"])
 
     def test_artifact_change_invalidates_approval(self):
         a = self.issue().json()["approval"]

@@ -25,6 +25,7 @@ STATUS = {
     "internal": 500,
     "upstream_error": 502,
     "feature_unavailable": 503,
+    "db_busy": 503,
     "v1_unavailable": 503,
     "upstream_timeout": 504,
 }

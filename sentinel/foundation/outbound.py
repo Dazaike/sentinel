@@ -13,6 +13,7 @@
 """
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -137,9 +138,37 @@ def address_problem(ip):
         return "unspecified_address"
     if a.is_private or (isinstance(a, ipaddress.IPv4Address) and a in CGNAT):
         return "private_address"
+    if isinstance(a, ipaddress.IPv6Address) and a.is_site_local:  # fec0::/10 (deprecated, still routed internally)
+        return "private_address"
     if a.is_reserved or not a.is_global:
         return "reserved_address"
     return None
+
+
+_HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}$")
+_HEADER_VALUE_BAD = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+
+def _bad_header(headers):
+    """Name of the first header http.client would refuse (CR/LF/control characters), else None. Never the value."""
+    for k, v in headers.items():
+        if not isinstance(k, str) or not _HEADER_NAME.match(k):
+            return "<invalid header name>"
+        if isinstance(v, int) and not isinstance(v, bool):
+            continue
+        if not isinstance(v, (str, bytes)) or _HEADER_VALUE_BAD.search(v if isinstance(v, str) else v.decode("latin-1")):
+            return k
+    return None
+
+
+def _origin(url):
+    """``(scheme, host, port)`` with default ports; None when the URL cannot be parsed."""
+    try:
+        u = urlsplit(url)
+        scheme = (u.scheme or "").lower()
+        return scheme, (u.hostname or "").lower(), u.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
 
 
 class OutboundClient:
@@ -200,6 +229,11 @@ class OutboundClient:
                 self._audit(purpose, method, target, None, 0, "timeout", actor, request_id)
                 raise ApiError("upstream_timeout", "outbound request timed out")
             ip = self._resolve_and_check(target, policy, purpose, method, actor, request_id)
+            bad = _bad_header(headers)
+            if bad is not None:  # never hand CR/LF/control characters to http.client; never echo the value
+                self._audit(purpose, method, target, None, 0, "blocked:invalid_header", actor, request_id)
+                raise ApiError("upstream_error", "outbound request has an invalid header", details={"error": "invalid_header",
+                                                                                                     "header": bad})
             req = PinnedRequest(method, target["scheme"], target["host"], target["port"], ip, target["target"],
                                 {**headers, "Host": target["netloc"]}, body, left, max_bytes)
             try:
@@ -210,7 +244,9 @@ class OutboundClient:
             except (socket.timeout, TimeoutError):
                 self._audit(purpose, method, target, None, len(body or b""), "timeout", actor, request_id)
                 raise ApiError("upstream_timeout", "outbound request timed out") from None
-            except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+            except (OSError, http.client.HTTPException, ssl.SSLError, ValueError) as e:
+                # ValueError: http.client refused the request (e.g. an invalid header); its message can quote header
+                # values (credentials), so only the exception type is reported.
                 self._audit(purpose, method, target, None, len(body or b""), f"error:{type(e).__name__}", actor, request_id)
                 raise ApiError("upstream_error", "outbound request failed", details={"error": type(e).__name__}) from None
             if len(data) > max_bytes:
@@ -225,12 +261,13 @@ class OutboundClient:
                 hops.append({"status": status, "host": target["host"]})
                 if status == 303 or (status in (301, 302) and method not in ("GET", "HEAD")):
                     method, body = "GET", None
-                if (urlsplit(nxt).hostname or "").lower() != target["host"]:
-                    # An approval binds one destination: a body (AI payload, form data) never follows to another host,
-                    # and only non-identifying headers survive (provider auth headers vary: Key, Auth-Key, x-apikey...).
+                if _origin(nxt) != (target["scheme"], target["host"], target["port"]):
+                    # An approval binds one destination (scheme, host and port): a body (AI payload, form data) never
+                    # follows to another origin, and only non-identifying headers survive (provider auth headers vary:
+                    # Key, Auth-Key, x-apikey...).
                     if body is not None:
                         self._audit(purpose, method, target, status, 0, "blocked:cross_host_redirect_with_body", actor, request_id)
-                        raise OutboundBlocked("cross_host_redirect_with_body", "a request body is never re-sent to another host")
+                        raise OutboundBlocked("cross_host_redirect_with_body", "a request body is never re-sent to another origin")
                     headers = {k: v for k, v in headers.items() if k.lower() in SAFE_CROSS_HOST_HEADERS}
                 current = nxt
                 continue

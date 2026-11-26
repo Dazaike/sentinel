@@ -1,7 +1,9 @@
 """JobManager: completion, cancellation, timeouts, partial results, bounded queues, restart reconciliation, SSE."""
 import http.client
+import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -142,6 +144,33 @@ class JobTests(unittest.TestCase):
         fb = self.jobs.wait(b["id"])
         self.assertEqual(fb["state"], "failed")
         self.assertNotIn("hunter2", fb["error"]["message"])
+
+    def test_error_never_stores_header_secrets(self):
+        def leaky(job):
+            raise ValueError("Invalid header value b'Bearer qa!LEAKED-key-value-0123\\r\\nX-Injected: 1'")
+        self.jobs.register(JobType("test.leaky", run=leaky))
+        job = self.jobs.wait(self.jobs.submit("test.leaky")[0]["id"])
+        self.assertEqual(job["state"], "failed")
+        self.assertNotIn("LEAKED", json.dumps(job["error"]) + json.dumps(self.jobs.events(job["id"])))
+
+    def test_terminal_state_survives_a_database_lock(self):
+        db = self.env.ctx.db
+        db.busy_timeout_ms = 100  # connections are opened lazily per job/request, after this
+        gate = threading.Event()
+        self.jobs.register(JobType("test.gate", run=lambda job: gate.wait(10) and {"ok": True}, timeout_s=30))
+        jid = self.jobs.submit("test.gate")[0]["id"]
+        self.wait_state(jid, ("running",))
+        ext = sqlite3.connect(db.path, isolation_level=None, timeout=5)
+        try:
+            ext.execute("BEGIN IMMEDIATE")
+            gate.set()
+            time.sleep(0.4)  # the worker's finish is now retrying against the lock
+            r = self.c.post(f"/jobs/{jid}/cancel", {})
+            self.assertEqual((r.status, r.json()["error"]["code"], r.header("Retry-After")), (503, "db_busy", "1"))
+        finally:
+            ext.execute("COMMIT")
+            ext.close()
+        self.assertEqual(self.jobs.wait(jid, timeout=5)["state"], "completed")
 
     def test_bounded_queue_rejects_when_full(self):
         running, _ = self.jobs.submit("test.block")

@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from .db import is_lock_error
 from .errors import ApiError, NotFound, QueueFull
 from .schema import check_schema, ensure
 from .util import SCHEMA_VERSION, dumps, iso, loads, new_id
@@ -21,6 +22,7 @@ TERMINAL = frozenset({"cancelled", "partial", "completed", "failed", "interrupte
 ACTIVE = ("queued", "preflight", "awaiting_approval", "running", "cancel_requested")
 RUNNING = ("preflight", "running", "cancel_requested")
 BLOCKING_CODES = {"feature_unavailable", "approval_required", "approval_invalid", "budget_exceeded", "outbound_blocked", "artifact_changed"}
+REAP_INTERVAL_S = 2.0  # retry period for a terminal state that could not be persisted (database locked)
 POOLS = ("light", "heavy")
 
 
@@ -84,7 +86,10 @@ class JobContext:
         self._m._update_progress(self.job_id, progress=value, message=message, event="progress")
 
     def log(self, message, **data):
-        self._m._event_only(self.job_id, "log", {"message": str(message)[:2000], **data})
+        msg = str(message)[:2000]
+        if self._m.redactor:
+            msg = self._m.redactor.text(msg)[0]
+        self._m._event_only(self.job_id, "log", {"message": msg, **data})
 
     def partial(self, data):
         """Persist partial results now; they survive cancel/timeout/failure (``job.partial``)."""
@@ -109,6 +114,7 @@ class JobManager:
         self._cancel, self._timed_out = set(), set()
         self._running = {}
         self._timers = {}
+        self._reapers = {}  # job id -> Timer retrying a terminal state the database refused (locked)
         self._cond = threading.Condition()
         self._gen = 0
         self._submit_lock = threading.Lock()
@@ -153,6 +159,8 @@ class JobManager:
             t.join(timeout / max(len(self._threads), 1))
         for timer in list(self._timers.values()):
             timer.cancel()
+        for timer in list(self._reapers.values()):
+            timer.cancel()  # unfinished jobs are reconciled to interrupted on the next start
 
     def reconcile(self):
         """Startup: every non-terminal job becomes ``interrupted``. Nothing is resumed or re-queued."""
@@ -297,13 +305,16 @@ class JobManager:
                 self.db.close_thread()
 
     def _transition(self, job_id, frm, to, **fields):
-        now = iso(self.clock.now())
-        sets = ["state = ?", "updated_at = ?"] + [f"{k} = ?" for k in fields]
-        with self.db.transaction() as conn:
-            n = conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ? AND state IN ({','.join('?' * len(frm))})",
-                             [to, now, *fields.values(), job_id, *frm]).rowcount
-            if n:
-                self._event(conn, job_id, "state", {"state": to})
+        def tx():
+            now = iso(self.clock.now())
+            sets = ["state = ?", "updated_at = ?"] + [f"{k} = ?" for k in fields]
+            with self.db.transaction() as conn:
+                n = conn.execute(f"UPDATE jobs SET {', '.join(sets)} WHERE id = ? AND state IN ({','.join('?' * len(frm))})",
+                                 [to, now, *fields.values(), job_id, *frm]).rowcount
+                if n:
+                    self._event(conn, job_id, "state", {"state": to})
+            return n
+        n = self.db.retry_locked(tx, stop=self._stopping)
         self._notify()
         return bool(n)
 
@@ -313,11 +324,17 @@ class JobManager:
             return
         jt = self._types.get(row["type"])
         if jt is None:
-            self._finish(jid, "failed", error={"code": "internal", "message": "job type is no longer registered"})
+            self._settle(jid, "failed", error={"code": "internal", "message": "job type is no longer registered"})
             return
         jc = JobContext(self, jid, jt, loads(row["params"], {}))
         first = "preflight" if jt.preflight else "running"
-        if not self._transition(jid, ("queued",), first, started_at=iso(self.clock.now())):
+        try:
+            started = self._transition(jid, ("queued",), first, started_at=iso(self.clock.now()))
+        except Exception as e:  # noqa: BLE001 - the job must still reach a terminal state
+            log.warning("job %s could not start: %s", jid, type(e).__name__)
+            self._settle(jid, "failed", error={"code": "internal", "message": "The job could not be started (database busy)."})
+            return
+        if not started:
             return
         self._running[jid] = jc
         timer = threading.Timer(row["timeout_s"], self._on_timeout, (jid,))
@@ -326,62 +343,127 @@ class JobManager:
         timer.start()
         outcome = None
         try:
-            if jt.preflight:
-                jt.preflight(jc)
-                jc.check()
-                if not self._transition(jid, ("preflight",), "running"):
+            try:
+                if jt.preflight:
+                    jt.preflight(jc)
                     jc.check()
-            result = jt.run(jc)
-            if jc._partial_marked:
-                outcome = ("partial", result, {"code": "partial", "message": jc._partial_marked})
-            else:
-                outcome = ("completed", result, None)
-        except JobCancelled:
-            outcome = ("cancelled", None, {"code": "cancelled", "message": "Cancelled by user."})
-        except JobTimeout:
-            outcome = None  # _on_timeout already finished the job
-        except JobBlocked as e:
-            outcome = ("blocked", None, {"code": e.code, "message": e.message})
-        except ApiError as e:
-            outcome = ("blocked" if e.code in BLOCKING_CODES else "failed", None, e.to_dict())
-        except Exception as e:  # noqa: BLE001
-            msg = f"{type(e).__name__}: {e}"
-            if self.redactor:
-                msg = self.redactor.text(msg)[0]
-            outcome = ("failed", None, {"code": "internal", "message": msg[:500]})
+                    if not self._transition(jid, ("preflight",), "running"):
+                        jc.check()
+                result = jt.run(jc)
+                if jc._partial_marked:
+                    outcome = ("partial", result, {"code": "partial", "message": jc._partial_marked})
+                else:
+                    outcome = ("completed", result, None)
+            except JobCancelled:
+                outcome = ("cancelled", None, {"code": "cancelled", "message": "Cancelled by user."})
+            except JobTimeout:
+                outcome = None  # _on_timeout finishes the job
+            except JobBlocked as e:
+                outcome = ("blocked", None, {"code": e.code, "message": e.message})
+            except ApiError as e:
+                outcome = ("blocked" if e.code in BLOCKING_CODES else "failed", None, e.to_dict())
+            except Exception as e:  # noqa: BLE001 - _finish redacts the message
+                outcome = ("failed", None, {"code": "internal", "message": f"{type(e).__name__}: {e}"})
+            finally:
+                self._running.pop(jid, None)
+            # The timeout timer stays armed until the outcome is persisted (or handed to a reaper by _settle).
+            if outcome:
+                state, result, error = outcome
+                if jc.timed_out or self._settle(jid, state, result=result, error=error) is False:
+                    self._event_only(jid, "late_result_discarded", {"state": state})
         finally:
             timer.cancel()
             self._timers.pop(jid, None)
-            self._running.pop(jid, None)
-        if outcome:
-            state, result, error = outcome
-            if jc.timed_out or not self._finish(jid, state, result=result, error=error):
-                self._event_only(jid, "late_result_discarded", {"state": state})
-        self._cancel.discard(jid)
-        self._timed_out.discard(jid)
+            self._cancel.discard(jid)
+            self._timed_out.discard(jid)
 
     def _on_timeout(self, jid):
         try:
+            if jid not in self._timers:  # the job's outcome was already persisted
+                return
             self._timed_out.add(jid)
             self._cancel.add(jid)
-            has_partial = self.db.scalar("SELECT partial IS NOT NULL FROM jobs WHERE id = ?", (jid,))
-            self._finish(jid, "partial" if has_partial else "failed",
+            has_partial = self.db.retry_locked(self.db.scalar, "SELECT partial IS NOT NULL FROM jobs WHERE id = ?", (jid,),
+                                               stop=self._stopping)
+            self._settle(jid, "partial" if has_partial else "failed",
                          error={"code": "timeout", "message": "Job exceeded its time limit."})
+        except Exception:  # noqa: BLE001 - timer thread
+            log.exception("job %s timeout handling failed", jid)
         finally:
             self.db.close_thread()
 
+    def _settle(self, jid, state, *, result=None, error=None):
+        """Persist a terminal state. Returns True (persisted), False (job was already terminal) or None (the database
+        stayed locked past the retry budget: a reaper timer keeps retrying until it lands or the manager stops; an
+        unfinished job is reconciled to ``interrupted`` on the next start)."""
+        try:
+            return self._finish(jid, state, result=result, error=error)
+        except Exception as e:  # noqa: BLE001
+            if not is_lock_error(e):
+                log.warning("job %s: terminal state %s could not be stored (%s)", jid, state, type(e).__name__)
+                state, result = "failed", None
+                error = {"code": "internal", "message": "The job result could not be stored."}
+                try:
+                    return self._finish(jid, state, error=error)
+                except Exception as e2:  # noqa: BLE001
+                    if not is_lock_error(e2):
+                        log.exception("job %s could not be finished", jid)
+                        return None
+            self._reap_later(jid, state, result, error)
+            return None
+
+    def _reap_later(self, jid, state, result, error):
+        if self._stopping.is_set():
+            return
+        log.warning("job %s: database busy; terminal state %s deferred", jid, state)
+        t = threading.Timer(REAP_INTERVAL_S, self._reap, (jid, state, result, error))
+        t.daemon = True
+        self._reapers[jid] = t
+        t.start()
+
+    def _reap(self, jid, state, result, error):
+        try:
+            self._reapers.pop(jid, None)
+            self._settle(jid, state, result=result, error=error)  # re-arms itself while the database stays locked
+        except Exception:  # noqa: BLE001 - timer thread
+            log.exception("job %s reaper failed", jid)
+        finally:
+            self.db.close_thread()
+
+    def _safe_error(self, error):
+        """job.error is returned by the API and stored: never raw secrets (Bearer tokens, keys, paths, identities)."""
+        if not error:
+            return error
+        out = dict(error)
+        msg = out.get("message")
+        if isinstance(msg, str):
+            out["message"] = (self.redactor.text(msg[:4000])[0] if self.redactor else msg)[:500]
+        if out.get("details") and self.redactor:
+            out["details"] = self.redactor.redact(out["details"])[0]
+        return out
+
     def _finish(self, jid, state, *, result=None, error=None):
-        now = iso(self.clock.now())
-        with self.db.transaction() as conn:
-            n = conn.execute("UPDATE jobs SET state=?, result=?, error=?, finished_at=?, updated_at=? WHERE id=? AND state IN "
-                             "('queued','preflight','running','cancel_requested')",
-                             (state, dumps(result) if result is not None else None, dumps(error) if error else None,
-                              now, now, jid)).rowcount
-            if n:
-                self._event(conn, jid, "state", {"state": state, **({"error": error} if error else {})})
+        """Persist a terminal state (retrying while the database is locked); raises after the retry budget."""
+        error = self._safe_error(error)
+        res = dumps(result) if result is not None else None
+        err = dumps(error) if error else None
+
+        def tx():
+            now = iso(self.clock.now())
+            with self.db.transaction() as conn:
+                n = conn.execute("UPDATE jobs SET state=?, result=?, error=?, finished_at=?, updated_at=? WHERE id=? AND state IN "
+                                 "('queued','preflight','running','cancel_requested')", (state, res, err, now, now, jid)).rowcount
+                if n:
+                    self._event(conn, jid, "state", {"state": state, **({"error": error} if error else {})})
+            return n
+        n = self.db.retry_locked(tx, stop=self._stopping)
         if n:
-            self.audit.record("job", f"job.{state}", target=jid, outcome="ok" if state == "completed" else state,
-                              details={"error_code": (error or {}).get("code")})
+            try:
+                self.db.retry_locked(self.audit.record, "job", f"job.{state}", target=jid,
+                                     outcome="ok" if state == "completed" else state,
+                                     details={"error_code": (error or {}).get("code")}, stop=self._stopping)
+            except Exception as e:  # noqa: BLE001 - the state is persisted; a lost audit line must not undo it
+                log.warning("job %s: audit record failed (%s)", jid, type(e).__name__)
         self._notify()
         return bool(n)
 
@@ -394,37 +476,46 @@ class JobManager:
         return seq
 
     def _event_only(self, job_id, type_, data):
-        with self.db.transaction() as conn:
-            self._event(conn, job_id, type_, data)
+        def tx():
+            with self.db.transaction() as conn:
+                self._event(conn, job_id, type_, data)
+        self.db.retry_locked(tx, stop=self._stopping)
         self._notify()
 
     def _update_progress(self, job_id, *, stage=None, progress=None, message=None, event):
         if progress is not None and not (isinstance(progress, (int, float)) and not isinstance(progress, bool) and 0 <= progress <= 1):
             raise ValueError("progress must be None or a measured fraction between 0 and 1")
-        now = iso(self.clock.now())
-        with self.db.transaction() as conn:
-            if stage is not None:
-                conn.execute("UPDATE jobs SET stage=?, progress=?, updated_at=? WHERE id=?", (stage, progress, now, job_id))
-            else:
-                conn.execute("UPDATE jobs SET progress=?, updated_at=? WHERE id=?", (progress, now, job_id))
-            data = {"progress": progress}
-            if stage is not None:
-                data["stage"] = stage
-            if message:
-                data["message"] = str(message)[:500]
-            self._event(conn, job_id, event, data)
+
+        def tx():
+            now = iso(self.clock.now())
+            with self.db.transaction() as conn:
+                if stage is not None:
+                    conn.execute("UPDATE jobs SET stage=?, progress=?, updated_at=? WHERE id=?", (stage, progress, now, job_id))
+                else:
+                    conn.execute("UPDATE jobs SET progress=?, updated_at=? WHERE id=?", (progress, now, job_id))
+                data = {"progress": progress}
+                if stage is not None:
+                    data["stage"] = stage
+                if message:
+                    data["message"] = str(message)[:500]
+                self._event(conn, job_id, event, data)
+        self.db.retry_locked(tx, stop=self._stopping)
         self._notify()
 
     def _set_partial(self, job_id, data):
-        with self.db.transaction() as conn:
-            conn.execute("UPDATE jobs SET partial=?, updated_at=? WHERE id=?", (dumps(data), iso(self.clock.now()), job_id))
-            self._event(conn, job_id, "partial", {"keys": sorted(data)[:50] if isinstance(data, dict) else None})
+        def tx():
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE jobs SET partial=?, updated_at=? WHERE id=?", (dumps(data), iso(self.clock.now()), job_id))
+                self._event(conn, job_id, "partial", {"keys": sorted(data)[:50] if isinstance(data, dict) else None})
+        self.db.retry_locked(tx, stop=self._stopping)
         self._notify()
 
     def _set_refs(self, job_id, refs):
-        with self.db.transaction() as conn:
-            conn.execute("UPDATE jobs SET result_refs=?, updated_at=? WHERE id=?", (dumps(refs), iso(self.clock.now()), job_id))
-            self._event(conn, job_id, "result_ref", refs[-1])
+        def tx():
+            with self.db.transaction() as conn:
+                conn.execute("UPDATE jobs SET result_refs=?, updated_at=? WHERE id=?", (dumps(refs), iso(self.clock.now()), job_id))
+                self._event(conn, job_id, "result_ref", refs[-1])
+        self.db.retry_locked(tx, stop=self._stopping)
         self._notify()
 
     def _notify(self):

@@ -102,10 +102,20 @@ artifact_max_bytes=512 MiB, artifact_roots=None, sse_max_streams=4, sse_max_life
 - `db.execute(sql, params)`, `db.query(...) -> [dict]`, `db.query_one(...) -> dict|None`, `db.scalar(...)`.
 - `db.close_thread()` — the HTTP layer calls it after every request and job workers after every job. Call it at the end of
   any thread you start yourself.
-- `db.migrate(migrations, *, on_error=None, backup_dir=None) -> [applied versions]`; `db.schema_version()`; `db.backup(dest)`.
-- Backup/migration guidance: before applying migrations to a database that already has some, a consistent copy is written with
-  the SQLite backup API to `<data_dir>/backups/sentinel-<UTC stamp>-v<old version>.db`. To roll back, stop Sentinel and copy the
-  backup over `sentinel.db` (delete `sentinel.db-wal`/`-shm`). An applied version may never be renamed or edited — add a new version.
+- `db.close_all(timeout=2.0)` — shutdown (`App.close()`): closes idle connections at once; a connection in use (mid-statement or
+  inside `transaction()`) is never closed under its thread — the owner closes it when its statement/transaction ends (waits up
+  to `timeout`). A thread that touches the DB afterwards transparently gets a new connection, so stop your threads first.
+- `db.retry_locked(fn, *args, budget_s=30, stop=None, **kw)` — runs a whole unit of work (e.g. a function wrapping one
+  `transaction()`) and retries it with backoff (50 ms .. 1 s) while SQLite reports `database is locked`/busy, until `budget_s`
+  or the `stop` event; never retries inside an open transaction. `sentinel.foundation.db.is_lock_error(exc)` tests for that error.
+  A lock error that escapes a route becomes 503 `db_busy` with `Retry-After: 1` (nothing was changed; retry).
+- `db.migrate(migrations, *, on_error=None, backup_dir=None, backup=True, keep_backups=3) -> [applied versions]`;
+  `db.backup_before_upgrade(migration_sets, *, backup_dir=None, keep=3) -> path|None`; `db.schema_version()`; `db.backup(dest)`.
+- Backup/migration guidance: `build_app` writes **one** pre-upgrade copy per startup, before the first migration, and only when the
+  database already has applied versions and some package has pending ones (none on a fresh install, none when nothing is pending),
+  with the SQLite backup API to `<data_dir>/backups/sentinel-<UTC stamp>-v<old version>.db`; older copies are pruned to the newest 3.
+  To roll back, stop Sentinel and copy the backup over `sentinel.db` (delete `sentinel.db-wal`/`-shm`). An applied version may never
+  be renamed or edited — add a new version.
 
 Foundation tables (migration 1 `foundation_core`): `schema_migrations`, `settings`, `settings_revision`, `credentials`,
 `artifacts`, `observations`, `investigations`, `evidence` (UPDATE/DELETE forbidden by trigger), `analyses`, `jobs`,
@@ -119,10 +129,10 @@ digest, sha256 as used by the list methods. All timestamps are fixed-width UTC s
 ### Checks (in this order, for every `/api/v1` request)
 1. `Host` must equal `127.0.0.1:<port>` or `localhost:<port>` -> else 403 `bad_host`.
 2. `Origin`, if present, must be `http://127.0.0.1:<port>`, `http://localhost:<port>` or `SENTINEL_DEV_ORIGIN`; `Sec-Fetch-Site: cross-site` is rejected unless Origin is the dev origin -> 403 `forbidden_origin`.
-3. Any of `token, access_token, x-token, x_token, authorization, bearer, auth_token` in the query string, or the token value anywhere in the URL -> 401 `token_in_url`.
+3. Any of `token, access_token, x-token, x_token, authorization, bearer, auth_token` in the query string, or the token value anywhere in the URL (raw, percent-encoded or `+`-encoded, up to three decoding rounds) -> 401 `token_in_url`.
 4. `X-Token: <token>` or `Authorization: Bearer <token>` (constant-time compare) -> else 401 `unauthorized` (also for unknown routes).
 5. Route match (most literal segments wins; path params `[A-Za-z0-9_.:-]{1,160}`) -> 404 `not_found` / 405 `method_not_allowed`.
-6. POST body: `Content-Type: application/json` (415 `unsupported_media_type`), `Content-Length` required, no chunked (411 `length_required`), `<= route.max_body` (default 64 KiB; 413 `payload_too_large`), valid JSON without NaN/Infinity (400 `invalid_json`), a JSON object (422), route schema (422 `validation_failed`). An empty body is `{}`.
+6. POST body: `Content-Type: application/json` (415 `unsupported_media_type`), `Content-Length` required, no chunked (411 `length_required`), `<= route.max_body` (default 64 KiB; 413 `payload_too_large`), valid JSON without NaN/Infinity and not absurdly deeply nested (400 `invalid_json`), a JSON object (422), route schema (422 `validation_failed`). An empty body is `{}`.
 
 Every response carries `X-Request-Id: req_<16 hex>`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
 
@@ -175,7 +185,8 @@ Raise `ApiError` subclasses for failures; any other exception becomes 500 `inter
 | `approval_invalid` | 403 | | `internal` | 500 |
 | `outbound_blocked` | 403 | | `upstream_error` | 502 |
 | `not_found` | 404 | | `feature_unavailable` | 503 |
-| `method_not_allowed` | 405 | | `v1_unavailable` | 503 |
+| `method_not_allowed` | 405 | | `db_busy` | 503 (`Retry-After: 1`) |
+| | | | `v1_unavailable` | 503 |
 | | | | `upstream_timeout` | 504 |
 
 `ApiError(code, message, *, status=None, details=None)`; `ApiError.to_dict()` is the shape stored in `job.error`.
@@ -209,7 +220,7 @@ All under `/api/v1`. Lists accept `?limit=&offset=` and return `{"items": [...],
 | `POST /jobs/:id/cancel` | `{}` | Job; 409 if already terminal |
 | `GET /approvals` | | list of this session's approvals |
 | `POST /approvals` | `{action, target:{}, params:{}, confirm:true}` | 201 `{approval}` |
-| `GET /approvals/:id` | | Approval |
+| `GET /approvals/:id` | | Approval of this session (another session's approval -> 404 `not_found`) |
 | `GET /audit?category=&action=` | | list of audit events, newest first |
 | `POST /artifacts` | `{path}` | 201 Artifact (existing identical registration is returned) |
 | `GET /artifacts?sha256=` | | list of Artifact |
@@ -288,9 +299,13 @@ Outcomes: return -> `completed` (or `partial` after `mark_partial`); `JobCancell
 the job at the deadline as `partial` (if partial data exists) or `failed`, `error.code="timeout"`, even if the function ignores
 `check()` — a late return is discarded (`late_result_discarded` event); `JobBlocked(code, message)` or an `ApiError` whose code is
 one of `feature_unavailable, approval_required, approval_invalid, budget_exceeded, outbound_blocked, artifact_changed` -> `blocked`;
-other exceptions -> `failed` with `{"code":"internal","message":<redacted type: message>}`. Cancel: `queued`/`awaiting_approval` ->
-`cancelled` at once; `preflight`/`running` -> `cancel_requested`, then cooperative. Startup reconciliation turns every
-non-terminal job into `interrupted` (`error.code="interrupted"`); nothing is ever resumed or re-queued.
+other exceptions -> `failed` with `{"code":"internal","message":<redacted type: message>}`. Every stored `job.error` (message and
+details) and `job.log` message passes through the redactor (Bearer tokens, keys, identities), capped at 500 characters. Cancel:
+`queued`/`awaiting_approval` -> `cancelled` at once; `preflight`/`running` -> `cancel_requested`, then cooperative. State
+changes, progress, partials and the terminal state retry while the database is locked (`db.retry_locked`); if the terminal state
+still cannot be written, a reaper timer keeps retrying every 2 s until it lands, so a job never stays `running` because of a lock.
+Startup reconciliation turns every non-terminal job into `interrupted` (`error.code="interrupted"`); nothing is ever resumed or
+re-queued.
 
 Job events: `{"seq": n, "at", "type": "state"|"stage"|"progress"|"log"|"partial"|"result_ref"|"late_result_discarded", "data": {...}}`,
 `seq` starts at 1 and is gapless per job.
@@ -306,8 +321,9 @@ Job events: `{"seq": n, "at", "type": "state"|"stage"|"progress"|"log"|"partial"
 
 Actions (LEDGER §7, `GET /features` -> `actions`): `ai.analyze_local` (no approval), `ai.cloud_transfer`, `ai.binary_transfer`
 (disabled by default), `intel.lookup`, `intel.binary_upload` (**locked disabled**: cannot be enabled, bound or approved),
-`static.tool_run` (no approval), `rules.accept`, `rules.rollback`, `deep.decompile` (no approval), `deep.code_transfer`,
-`deep.reference_fetch`, `sandbox.start` (disabled until containment is verified), `sandbox.cleanup`,
+`static.tool_run` (no approval), `rules.accept`, `rules.rollback`, `deep.decompile` (no approval), `deep.code_transfer` and
+`deep.reference_fetch` (both **disabled by default** at foundation level, whatever packages are installed),
+`sandbox.start` (disabled until containment is verified), `sandbox.cleanup`,
 `history.baseline_approve`, `history.export_raw`, `history.storage_cleanup` (added by lead in Wave 2).
 
 Owner registration (in `init` or `register`):
@@ -358,6 +374,8 @@ digest, so they die on restart. `ctx.policy.ensure_enabled(name)` gates no-appro
   config_digest=None, status="completed", result=None, limitations=(), provenance=None, job_id=None) -> Analysis`; `get`, `list`.
 - `ctx.investigations.create(target, *, notes="", actor, request_id)`, `get(id, *, with_snapshot=True)`, `list(...)`,
   `update(id, *, status, notes, expected_revision, actor, request_id)`. Status: `open | in_progress | closed`.
+  Bidi controls (U+202A–U+202E, U+2066–U+2069) are removed from the target label and from every string of process/connection/
+  finding snapshot records; when any were removed the snapshot carries a limitation saying so.
 
 ## 10. Artifacts
 
@@ -379,14 +397,16 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
 - `public`: HTTPS only; every resolved address must be global unicast (403 `outbound_blocked`, `details.reason` one of
   `non_https, invalid_url, invalid_scheme, credentials_in_url, resolution_failed, loopback_address, private_address,
   link_local_address, multicast_address, unspecified_address, reserved_address, redirect_limit, local_endpoint_not_configured`);
-  IPv4-mapped / 6to4 / Teredo / NAT64 embedded addresses are checked too. The connection is pinned to the validated IP with TLS
-  SNI + hostname verification. Redirects are re-validated hop by hop. On a cross-host redirect only `Accept`, `Accept-Language`
-  and `User-Agent` survive, and a request that still carries a body is blocked (`cross_host_redirect_with_body`), because an
-  approval binds one destination.
+  IPv4-mapped / 6to4 / Teredo / NAT64 embedded addresses are checked too, and site-local `fec0::/10` is `private_address`. The
+  connection is pinned to the validated IP with TLS SNI + hostname verification. Redirects are re-validated hop by hop. On a
+  redirect to another origin (scheme, host **or port**) only `Accept`, `Accept-Language` and `User-Agent` survive, and a request
+  that still carries a body is blocked (`cross_host_redirect_with_body`), because an approval binds one destination.
 - `configured_local`: http/https to loopback only, and only for endpoints registered with `ctx.outbound.allow_local_endpoint(url)`
   (`forget_local_endpoint(url)`); `localhost` maps to 127.0.0.1 without DNS. Sentinel's own port is rejected (`ValueError`).
   A redirect from a local endpoint to anything not registered is blocked, so local never silently becomes cloud.
-- Errors: 413 `payload_too_large` (response cap), 504 `upstream_timeout`, 502 `upstream_error`.
+- Errors: 413 `payload_too_large` (response cap), 504 `upstream_timeout`, 502 `upstream_error`. A header with CR/LF/control
+  characters is refused before sending (502 `upstream_error`, `details={"error": "invalid_header", "header": <name>}`), and a
+  `ValueError` from the transport maps to `upstream_error` with only the exception type; header values are never echoed.
 - Every hop is audited (`category="outbound"`): purpose, method, host, port, path without query, status, bytes. Never headers or bodies.
 - Never use `urllib`, `requests`, or raw sockets elsewhere: env proxies are not consulted here, and tests inject `resolver`/`transport`.
 
@@ -397,8 +417,13 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
   ciphertext in SQLite; unavailable -> `feature_unavailable`. Never return or log secrets.
 - `ctx.redactor.text(s) -> (str, changed)`, `ctx.redactor.redact(obj) -> (copy, [changed JSON paths])`. Placeholders:
   `<user> <computer> <email> <sid> <private-ip> <redacted>`; covers profile paths, configured usernames/computer names,
-  CLI secrets (`--password=`, `/token:`, `password=`, Bearer/Basic, URL userinfo, secret query params, AKIA…/sk-…/gh?_…/JWT/PEM keys),
-  emails, SIDs, private IPv4 (optional). Dict keys that name secrets are replaced wholesale.
+  account arguments (`/user:x`, `/u:x`, `--user x`, `user=x`), CLI secrets (any `--flag`/`/flag:` whose name contains
+  pass/pwd/token/secret/key/auth/credential, `password=`, `aws_secret_access_key=`-style keys, `curl -u user:pass`,
+  `sshpass`/`psexec -p`, `7z`/`rar`/`mysql -p<pw>`, Bearer/Basic, URL userinfo), secret query params (any name with a
+  token/auth/key/sig/signature/password/secret/code/credential/session segment, e.g. `refresh_token`, `X-Amz-Signature`),
+  well-known tokens (AKIA/ASIA, sk-, gh?_, github_pat_, glpat-, xox?-, Slack webhooks, AIza, sk_/rk_live|test_, whsec_, npm_,
+  hf_, SendGrid, JWT, PEM keys), emails, SIDs, private/loopback/link-local IPv4 and IPv6 (incl. ULA `fc00::/7`, `fec0::/10`;
+  optional). Dict keys that name secrets are replaced wholesale.
 - `ctx.audit.record(category, action, *, outcome="ok", actor="system", target=None, details=None, request_id=None)`;
   categories `approval, rules, outbound, job, execution, settings, artifact, credential, investigation, system`; details are redacted.
 - `ctx.settings.register(key, *, schema, default, description="", owner)`, `get(key)`, `set(key, value, *, expected_revision=None)`,

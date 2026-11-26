@@ -105,7 +105,8 @@ class ApprovalService:
         raise ApprovalInvalid(reason)
 
     def get(self, approval_id):
-        r = self.db.query_one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+        """An approval of the current session (approvals are per run, like ``list``); other sessions' are not_found."""
+        r = self.db.query_one("SELECT * FROM approvals WHERE id = ? AND session_digest = ?", (approval_id, self.session_digest))
         if not r:
             raise NotFound("approval")
         return self._out(r)
@@ -119,8 +120,6 @@ class ApprovalService:
     def _out(self, r):
         now = iso(self.clock.now())
         status = "consumed" if r["consumed_at"] else ("expired" if r["expires_at"] <= now else "active")
-        if r["session_digest"] != self.session_digest:
-            status = "expired"
         return {"schema_version": r["schema_version"], "id": r["id"], "action": r["action"], "status": status,
                 "binding_digest": r["binding_digest"], "binding": loads(r["binding"], {}), "preview": loads(r["preview"], {}),
                 "scope": r["scope"], "created_at": r["created_at"], "expires_at": r["expires_at"], "consumed_at": r["consumed_at"]}

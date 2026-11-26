@@ -135,6 +135,14 @@ class InvestigationTests(unittest.TestCase):
             self.assertEqual((r.status, r.json()["error"]["code"]), (503, "feature_unavailable"))
             self.assertFalse(env.client.get("/features").json()["features"]["foundation.legacy"]["available"])
 
+    def test_bidi_controls_removed_from_label_and_snapshot(self):
+        self.legacy.live["procs"] = [fake_process(pid=4242, name="invoice\u202efdp.exe", cmd="invoice\u2066fdp.exe /q")]
+        inv = self.create({"type": "process", "pid": 4242})
+        self.assertEqual(inv["target"]["label"], "invoicefdp.exe (PID 4242)")
+        rec = inv["snapshot"]["data"]["record"]
+        self.assertEqual((rec["name"], rec["cmd"]), ("invoicefdp.exe", "invoicefdp.exe /q"))
+        self.assertTrue(any("Bidirectional" in s for s in inv["snapshot"]["limitations"]))
+
 
 if __name__ == "__main__":
     unittest.main()
