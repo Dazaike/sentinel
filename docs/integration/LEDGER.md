@@ -174,6 +174,7 @@ QA phase 1 report merged (`624560e`): 0 critical, 0 high, 9 medium, 25 low. Find
 ### Fix round 2 (after QA phase 3, `4d467dd`)
 
 QA phase 3: 34 of 37 earlier findings verified fixed, 3 partly fixed (leftovers refiled), 14 new (QA-39..52: 3 medium QA-41/47/52, 11 low). To save usage, owners are grouped into three fix sessions: `fix/01-foundation-r2` (g01: QA-40/41/42/43), `fix/02-03-ai-intel-r2` (g23: QA-44/45/46 AI, QA-47/48/49 intel), `fix/05-09-rules-history-r2` (g59: QA-51/52 rules, QA-50 history, QA-39 frontend).
+QA-53 (lead-filed, medium: quadratic redaction) fixed by Agent 1 in the same round. QA phase 4 (`e666c3a`, merged `a30e5f4`): QA-39..QA-53 verified fixed; no open findings; two lows noted without tests. Final `main`: 839 Python tests OK, 309 bun tests pass, `ui/dist` rebuilt.
 ## 9b. Foundation freeze notes (Wave 0 review)
 
 - Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.

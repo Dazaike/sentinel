@@ -123,7 +123,15 @@ controls its own command line). Fix round 2:
 | Agents 2 + 3 AI and intel | QA-44 model-id anchors, QA-45 discovery cancel, QA-46 U+2028/2029 stripped; QA-47 path parameters dropped, QA-48 token-based secret-name matching, QA-49 sanitizer keeps non-tag text |
 | Agents 5 + 9 + 8 | QA-51 redaction placeholders allowed in proposals, QA-52 hash cache keyed on file id + NTFS change time with 300 s expiry; QA-50 multi-label public-suffix wildcards rejected; QA-39 bidi controls marked in the Static tab input |
 
-`SENTINEL_QA_SECURITY_REPORT.md` (Agent 10) is authoritative for finding status and the release gate.
+QA phase 4 (narrow re-verification on `40a946b`) verified QA-39…QA-53 fixed; its own adversarial redaction inputs at 64k
+characters took at most 0.116 s and doubled linearly. **No QA finding is open; none was ever critical or high.** Two lows
+are noted in the QA report without tests (marker text in an edited path field; the 300 s change-time window above).
+
+Final gate (QA): ship legacy monitoring, v1 foundation, local AI, model discovery, static analysis, rules, history,
+frontend and the sandbox read-only views; deep analysis where Ghidra is configured (unverified with a real Ghidra);
+cloud AI and intel lookups ship disabled by default with per-transfer approval (review the exact preview); **sandbox
+execution must stay disabled**. `SENTINEL_QA_SECURITY_REPORT.md` (Agent 10) is authoritative for finding status and the
+release gate.
 
 ## 6. Setup and migration
 
