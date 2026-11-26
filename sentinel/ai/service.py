@@ -769,6 +769,7 @@ class AIService:
             self._record_call(p, None, "ai.models", job, status=pf.code, http_status=pf.http_status)
             raise pf.job_error from None
         self._record_call(p, None, "ai.models", job, status="ok", http_status=status, duration_ms=ms)
+        job.check()  # cancelled while the request was in flight: keep the stored list unchanged
         self.providers.set_models(p["id"], models)
         return {"provider_id": p["id"], "models": models, "skipped_invalid": skipped,
                 "default_model_listed": (p["default_model"] in models) if p["default_model"] else None}

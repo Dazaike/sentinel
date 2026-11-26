@@ -59,7 +59,7 @@ PROPOSAL_SCHEMA = {
         "type": {"enum": list(PROPOSAL_TYPES)},
         "rule_id": {"type": "string", "minLength": 1, "maxLength": 200},
         "match": {"type": "object", "required": ["sha256"], "additionalProperties": False,
-                  "properties": {"sha256": {"type": "string", "pattern": r"^[0-9a-fA-F]{64}$"},
+                  "properties": {"sha256": {"type": "string", "pattern": r"^[0-9a-fA-F]{64}\Z"},
                                  "path": {"type": "string", "minLength": 1, "maxLength": 1000},
                                  "signer": {"type": "string", "minLength": 1, "maxLength": 300}}},
         "new_severity": {"enum": list(SEVERITIES)},
@@ -78,7 +78,8 @@ TOP_KEYS = tuple(VERDICT_SCHEMA["properties"])
 NESTED_KEYS = {"claims": tuple(CLAIM["properties"]), "contrary_evidence": tuple(CONTRARY["properties"]),
                "recommendations": tuple(REC["properties"])}
 PROPOSAL_NOTE = "Structural check only. Submit it with POST /rule-proposals; the rules package validates and decides. Never applied automatically."
-_DROP_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn"}
+# Zl/Zp (U+2028/U+2029) render as line breaks inside prompts and UI text, so they are dropped as well.
+_DROP_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 
 
 @dataclass
@@ -90,7 +91,8 @@ class Outcome:
 
 
 def clean_text(s):
-    """Remove control, format (bidi overrides, zero-width), surrogate, private-use and unassigned characters."""
+    """Remove control, format (bidi overrides, zero-width), line/paragraph separator (U+2028/U+2029), surrogate,
+    private-use and unassigned characters."""
     return "".join(ch for ch in s if ch in "\n\t" or unicodedata.category(ch) not in _DROP_CATEGORIES).strip()
 
 

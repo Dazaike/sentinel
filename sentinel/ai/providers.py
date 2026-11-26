@@ -21,7 +21,7 @@ from sentinel.foundation.outbound import address_problem
 from sentinel.foundation.util import SCHEMA_VERSION, dumps, iso, loads, new_id
 
 KIND = "openai_compatible"
-MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,200}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,200}\Z")  # \Z, not $: $ also matches before a trailing newline
 API_KEY_RE = re.compile(r"[\x21-\x7e]{1,1024}")  # same rule as schemas.PROVIDER.api_key (used with fullmatch)
 DEFAULT_TIMEOUT_S = 60.0
 DEFAULT_MAX_OUTPUT_TOKENS = 2048

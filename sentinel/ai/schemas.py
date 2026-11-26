@@ -1,9 +1,10 @@
 """Request-body schemas for the AI routes and the ai.cloud_transfer approval params (foundation schema subset)."""
 
-PROVIDER_ID = {"type": "string", "pattern": r"^aip_[0-9a-f]{28}$"}
-INVESTIGATION_ID = {"type": "string", "pattern": r"^inv_[0-9a-f]{28}$"}
-APPROVAL_ID = {"type": "string", "pattern": r"^apv_[0-9a-f]{28}$"}
-MODEL = {"type": "string", "pattern": r"^[A-Za-z0-9._:/@+-]{1,200}$"}
+# Patterns end in \Z, not $: the validator uses re.search and $ would accept a trailing newline.
+PROVIDER_ID = {"type": "string", "pattern": r"^aip_[0-9a-f]{28}\Z"}
+INVESTIGATION_ID = {"type": "string", "pattern": r"^inv_[0-9a-f]{28}\Z"}
+APPROVAL_ID = {"type": "string", "pattern": r"^apv_[0-9a-f]{28}\Z"}
+MODEL = {"type": "string", "pattern": r"^[A-Za-z0-9._:/@+-]{1,200}\Z"}
 MODE = {"enum": ["quick", "deep"]}
 MESSAGE = {"type": "string", "minLength": 1, "maxLength": 4000}
 BUDGET = {"type": "object", "additionalProperties": False,
