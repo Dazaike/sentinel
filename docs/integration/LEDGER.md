@@ -170,6 +170,10 @@ QA phase 1 (backend/integration) runs in parallel with frontend pass 2; phase 2 
 QA phase 1 report merged (`624560e`): 0 critical, 0 high, 9 medium, 25 low. Finding tests `tests/qa/test_*::test_finding_*` fail until fixed. Fix worktrees branch from `e80b388`; each acts for the original owner:
 `fix/01-foundation` (f01: QA-02/03/10f/11/12/13/16/17/19/20/21f/22/23/28f; lead authorized `sentinel/app.py` edits for QA-11), `fix/02-ai` (f02: QA-15/21/24/29), `fix/03-intel` (f03: QA-04/05/27), `fix/04-static` (f04: QA-01/31/32/33/35 + QA-34 for deep), `fix/05-rules` (f05: QA-06/08/09/25/26 + high-severity rules not exceptable), `fix/09-history` (f09: QA-10h/18/28h/30). Lead: QA-14 (`63304bc`).
 - D9 (QA-24) A GET never causes egress. Model discovery is `POST /providers/:id/models` (202 job, user action, outbound toggle + key, no evidence sent → no approval, audited); `GET /providers/:id/models` returns the stored list.
+
+### Fix round 2 (after QA phase 3, `4d467dd`)
+
+QA phase 3: 34 of 37 earlier findings verified fixed, 3 partly fixed (leftovers refiled), 14 new (QA-39..52: 3 medium QA-41/47/52, 11 low). To save usage, owners are grouped into three fix sessions: `fix/01-foundation-r2` (g01: QA-40/41/42/43), `fix/02-03-ai-intel-r2` (g23: QA-44/45/46 AI, QA-47/48/49 intel), `fix/05-09-rules-history-r2` (g59: QA-51/52 rules, QA-50 history, QA-39 frontend).
 ## 9b. Foundation freeze notes (Wave 0 review)
 
 - Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.
