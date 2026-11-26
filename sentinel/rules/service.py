@@ -18,7 +18,7 @@ from .catalog import ADAPTER_VERSION, MODULE_FAMILY, TABLE_FAMILIES, RuleCatalog
 from .engine import ActiveException, ExceptionEngine, process_identity, row_identity, same_path
 from .hashing import HashCache
 from .hooks import _pair
-from .validation import validate_proposal, validate_source
+from .validation import free_text_error, validate_proposal, validate_source
 
 PROPOSAL_TTL = timedelta(days=7)
 PREVIEW_TTL = timedelta(minutes=15)
@@ -348,7 +348,7 @@ class RulesService:
         errors = errors + perrors
         inv_id = body.get("investigation_id")
         refs = (norm or {}).get("evidence_refs") or []
-        inv_from_refs = set()
+        ref_invs = []  # (index, investigation_id) of refs that belong to an investigation
         if not errors:
             for i, ref in enumerate(refs):
                 try:
@@ -357,7 +357,8 @@ class RulesService:
                     errors.append({"path": f"$.proposal.evidence_refs[{i}]", "code": "unknown_evidence", "message": "evidence not found"})
                     continue
                 if ev.get("investigation_id"):
-                    inv_from_refs.add(ev["investigation_id"])
+                    ref_invs.append((i, ev["investigation_id"]))
+            inv_from_refs = {v for _, v in ref_invs}
             if source and source.get("analysis_id"):
                 try:
                     self.ctx.analyses.get(source["analysis_id"])
@@ -371,6 +372,12 @@ class RulesService:
                         self.ctx.investigations.get(inv_id, with_snapshot=False)
                     except NotFound:
                         errors.append({"path": "$.investigation_id", "code": "unknown_investigation", "message": "investigation not found"})
+                    else:
+                        # QA-06: a proposal (and its later rules.decision evidence) may only cite its own investigation.
+                        for i, other in ref_invs:
+                            if other != inv_id:
+                                errors.append({"path": f"$.proposal.evidence_refs[{i}]", "code": "evidence_investigation_mismatch",
+                                               "message": "evidence belongs to a different investigation than investigation_id"})
             elif len(inv_from_refs) == 1:
                 inv_id = next(iter(inv_from_refs))
         verification = {"verified": False}
@@ -400,6 +407,7 @@ class RulesService:
                       [{"path": "$.proposal.type", "code": "unsupported", "message": unsupported}]}
         if unsupported:
             verification = {"verified": False, "method": None}
+        norm["rationale"] = self._redact(norm.get("rationale"))  # QA-26: free text is stored and served redacted
         revision = digest({"proposal": norm, "source": source, "investigation_id": inv_id})
         pid = new_id("rprop")
         rule_rev = self.rule_revision(cat)
@@ -626,8 +634,8 @@ class RulesService:
         norm = loads(prop["proposal"], {})
         m = norm.get("match") or {}
         rule = cat.get(prop["rule_id"])
-        if rule is None:
-            raise Conflict("the proposal's rule no longer exists", {"reason": "unknown_rule"})
+        if rule is None or not rule.exceptable:
+            raise Conflict("the proposal's rule is no longer available for exceptions", {"reason": "unknown_rule"})
         eid = new_id("rexc")
         with self.db.transaction():
             prop, pv, rev_before = self._open_preview(pid, preview_id)  # re-checked inside the write transaction
@@ -664,7 +672,15 @@ class RulesService:
         self.reload_engine()
         return {"proposal": self.get_proposal(pid), "exception": self.get_exception(eid)}
 
+    def _redact(self, text):
+        return self.ctx.redactor.text(text)[0] if isinstance(text, str) and text else text
+
     def reject(self, pid, *, reason="", request_id=None, actor="user"):
+        if isinstance(reason, str) and reason:
+            err = free_text_error(reason)  # QA-25: same markup/script rules as proposal free text
+            if err:
+                raise ValidationFailed("invalid reason", [{"path": "$.reason", "code": err[0], "message": err[1]}])
+        reason = self._redact(reason)  # QA-26: never store or serve secrets typed into a reason
         self.sweep(request_id)
         prop = self._prop_row(pid)
         now = iso(self._now())

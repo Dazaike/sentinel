@@ -6,8 +6,9 @@ exception stops applying at ``expires_at`` even before the service records the `
 
 Matching an exception to a flag requires, in order: the flag maps to the exception's rule ID; the optional exact
 path / verified signer conditions hold; a scanner-recorded hash (table rows) equals the exception's hash; and the
-item's file *currently* hashes to the exception's SHA-256. Anything that cannot be hashed now never matches, so a
-replaced or modified file automatically re-enables the rule.
+item's file *currently* hashes to the exception's SHA-256. Anything that cannot be hashed now (or, on the live_loop
+path, is still queued for background hashing) never matches, so a replaced or modified file automatically re-enables
+the rule.
 """
 import ntpath
 import threading

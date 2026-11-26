@@ -30,7 +30,8 @@ BROAD_KEYS = {"directory", "dir", "folder", "name", "filename", "file_name", "pu
               "process", "process_name", "extension", "prefix", "suffix", "contains", "startswith", "endswith", "any",
               "all", "everything", "module", "modules", "scanner", "scope", "host", "domain", "ip", "port"}
 WILDCARD_KEYS = {"glob", "pattern", "regex", "regexp", "wildcard", "like", "match_any"}
-EXEC_RE = re.compile(r"(?i)<\s*/?\s*script|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|<\s*iframe|\bon(error|load|click)\s*=|"
+# Markup is rejected outright (QA-25): any ``<``/``>``, event-handler attributes, href= and script URLs.
+EXEC_RE = re.compile(r"(?i)[<>]|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|\bon[a-z]+\s*=|\bhref\s*=|"
                      r"__import__|\beval\s*\(|\bexec\s*\(|\bos\.system|\bsubprocess\.|\bpopen\s*\(|"
                      r"\b(powershell|pwsh)(\.exe)?\s+-|\bcmd(\.exe)?\s+/[ck]\b|\bInvoke-Expression\b|\biex\s*[\(\$]|"
                      r"\bStart-Process\b|\$\(|;\s*rm\s+-")
@@ -77,10 +78,18 @@ def _scan_keys(obj, path, errors):
         for i, v in enumerate(obj):
             _scan_keys(v, f"{path}[{i}]", errors)
     elif isinstance(obj, str):
-        if EXEC_RE.search(obj):
-            _e(errors, path, "executable_content", "value contains script, markup or command content")
-        elif CTRL_RE.search(obj):
-            _e(errors, path, "invalid_characters", "value contains control or bidirectional-override characters")
+        err = free_text_error(obj)
+        if err:
+            _e(errors, path, *err)
+
+
+def free_text_error(s):
+    """``(code, message)`` when a free-text value carries script, markup, command or control content, else None."""
+    if EXEC_RE.search(s):
+        return "executable_content", "value contains script, markup or command content"
+    if CTRL_RE.search(s):
+        return "invalid_characters", "value contains control or bidirectional-override characters"
+    return None
 
 
 def _wild(s):

@@ -231,6 +231,12 @@ class CatalogParityTests(unittest.TestCase):
         self.assertEqual(again.source_digest, self.catalog.source_digest)
         self.assertTrue(all(not r.exceptable for r in self.catalog.text_rules))
 
+    def test_high_severity_identity_rules_are_not_exceptable(self):
+        for rid in ("proc.signature_tampered", "proc.system_name_path", "proc.explorer_path", "vt.detected"):
+            rule = self.catalog.get(rid)
+            self.assertFalse(rule.exceptable, rid)
+            self.assertTrue(rule.to_dict(0)["not_exceptable_reason"], rid)
+
     def test_revision_source_changes_with_legacy_rules(self):
         src = ServerLegacyBridge(server).rules_source()
         changed = dict(src, text_rules=list(src["text_rules"])[:-1])

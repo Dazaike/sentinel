@@ -10,7 +10,12 @@ exclusions, and only re-label flags that an active, matching, hash-verified exce
 ``level`` is recomputed from the remaining flags and the original is kept as ``baselineLevel``. Items excluded by a
 legacy user exclusion (``excluded`` set) are left untouched: exclusions take precedence. With no engine or no active
 exception every function returns its input objects unchanged (byte-identical output). Inputs are never mutated: a
-changed item is a shallow copy, so stored legacy results (``RES``) stay pristine.
+changed item is a shallow copy, so stored legacy results (``RES``) stay pristine. Any error inside a hook, including
+engine state access (``mark_hook``/``has_active``), is logged and the input is returned unchanged (QA-08).
+
+``apply_live`` runs on the ``live_loop`` thread, so it hashes through a ``HashBudget`` (hashing.py): only cache hits
+and a few small files are hashed inline; other files are hashed by a background worker and match on a later
+iteration (until then the item keeps its legacy flags). Module hooks run on request threads and hash synchronously.
 
 Exact server.py wiring: see docs/api/rules.md ("server.py hooks").
 """
@@ -18,6 +23,7 @@ import logging
 
 from .catalog import FAMILY_MODULE, MODULE_FAMILY, SEV, TABLE_FAMILIES, map_function_flag
 from .engine import process_identity, row_identity
+from .hashing import HashBudget
 
 log = logging.getLogger("sentinel.rules.hooks")
 
@@ -26,9 +32,9 @@ def engine_for(app):
     """The rules engine of a built v1 App, or None (v1 down or rules package not loaded)."""
     try:
         svc = app.ctx.services.get("rules")
-    except AttributeError:
+        return getattr(svc, "engine", None)
+    except Exception:  # noqa: BLE001 - no engine means legacy grading as-is
         return None
-    return getattr(svc, "engine", None)
 
 
 def level(flags):
@@ -91,13 +97,14 @@ def apply_live(procs, conns, engine):
     exception applies."""
     if engine is None:
         return procs, conns
-    engine.mark_hook("live")
-    if not engine.has_active():
-        return procs, conns
     try:
+        engine.mark_hook("live")
+        if not engine.has_active():
+            return procs, conns
+        hasher = HashBudget(engine.hasher)
         by_pid = {p.get("pid"): p for p in procs if isinstance(p, dict)}
-        new_procs = [_apply_pairs(p, "proc", process_identity(engine.hasher, p), engine) for p in procs]
-        new_conns = [_apply_pairs(c, "conn", process_identity(engine.hasher, by_pid.get(c.get("pid"))), engine)
+        new_procs = [_apply_pairs(p, "proc", process_identity(hasher, p), engine) for p in procs]
+        new_conns = [_apply_pairs(c, "conn", process_identity(hasher, by_pid.get(c.get("pid"))), engine)
                      if isinstance(c, dict) else c for c in conns]
     except Exception:  # noqa: BLE001 - never break the monitoring loop; legacy grading stays as computed
         log.exception("rules live hook failed; flags left unchanged")
@@ -124,15 +131,15 @@ def apply_module(mid, result, engine):
     unchanged (their findings carry no file identity)."""
     if engine is None or not isinstance(result, dict):
         return result
-    engine.mark_hook("module")
-    family = MODULE_FAMILY.get(mid)
-    if family not in TABLE_FAMILIES or not engine.has_active():
-        return result
-    table = result.get("table")
-    rows = table.get("rows") if isinstance(table, dict) else None
-    if not rows:
-        return result
     try:
+        engine.mark_hook("module")
+        family = MODULE_FAMILY.get(mid)
+        if family not in TABLE_FAMILIES or not engine.has_active():
+            return result
+        table = result.get("table")
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if not rows:
+            return result
         return _apply_module(mid, family, result, table, rows, engine)
     except Exception:  # noqa: BLE001
         log.exception("rules module hook failed for %s; result left unchanged", mid)

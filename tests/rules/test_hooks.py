@@ -5,13 +5,15 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from datetime import timedelta
 import tempfile
 import unittest
+from unittest import mock
 
 from sentinel.rules import hooks
 from sentinel.rules.engine import ActiveException, ExceptionEngine
-from sentinel.rules.hashing import HashCache
+from sentinel.rules.hashing import LIVE_INLINE_BYTES, HashBudget, HashCache
 from sentinel.foundation.util import iso
 from tests.support import ManualClock, fake_connection, fake_process
 from tests.support.legacy_server import LegacyServer
@@ -159,6 +161,30 @@ class LiveHookTests(HookTestBase):
     def test_hook_call_is_recorded_for_feature_flag(self):
         hooks.apply_live([], [], self.engine)
         self.assertIn("live", self.engine.hooks_seen)
+
+    def test_engine_state_faults_leave_flags_unchanged(self):
+        self.engine.load([self.exc("proc.unsigned", b"MZ fixture A")])
+        procs, conns = self.procs()
+        m = sigcheck_result([(self.a, "", "low", "Unsigned executable")])
+        for attr in ("mark_hook", "has_active"):
+            with mock.patch.object(self.engine, attr, side_effect=RuntimeError("engine fault")):
+                self.assertIs(hooks.apply_live(procs, conns, self.engine)[0], procs)
+                self.assertIs(hooks.apply_module("sigcheck", m, self.engine), m)
+                self.assertIs(hooks.active_flags("sigcheck", m["flags"], m["table"], self.engine), m["flags"])
+
+    def test_large_file_is_hashed_off_thread_and_matches_later(self):
+        data = b"MZ" + b"\0" * (LIVE_INLINE_BYTES + 1)
+        big = self.files.make("big.exe", data)
+        self.engine.load([self.exc("proc.unsigned", data)])
+        procs = [fake_process(500, path=big, name="big.exe", flags=[["low", "Unsigned binary"]], level=1)]
+        self.assertIs(hooks.apply_live(procs, [], self.engine)[0], procs, "graded normally until hashed")
+        deadline = time.monotonic() + 10
+        while self.engine.hasher.sha256(big, budget=HashBudget(self.engine.hasher, 0, 0)) == (None, "pending"):
+            self.assertLess(time.monotonic(), deadline, "background hash never finished")
+            time.sleep(0.01)
+        out = hooks.apply_live(procs, [], self.engine)[0][0]
+        self.assertEqual(out["suppressedFlags"][0]["ruleId"], "proc.unsigned")
+        self.assertEqual(self.engine.hasher.hashed, 1)
 
 
 def sigcheck_result(rows_spec):
