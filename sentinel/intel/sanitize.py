@@ -14,7 +14,9 @@ _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a
 _SCHEME = re.compile(r"(?i)\b(h)tt(ps?)(://)")
 _OTHER_SCHEME = re.compile(r"(?i)\b(ftp|file|javascript|data|vbscript)(:)")
 # Tags, closing tags, comments, doctypes and processing instructions (``<a …>``, ``</a>``, ``<!-- -->``, ``<?x?>``).
-_TAG = re.compile(r"<\s*[/!?]?\s*[A-Za-z!?][^<>]*>")
+# Like an HTML parser, a tag opens only when ``/``, ``!``, ``?`` or a letter follows ``<`` directly, so prose such as
+# ``size < max and flag > 0`` is kept (its brackets become fullwidth below; QA-49).
+_TAG = re.compile(r"<[/!?]?[A-Za-z!?][^<>]*>")
 # The defang markers ``[.]``/``[:]`` are kept; every other angle/square bracket becomes its fullwidth form.
 _MARKUP = re.compile(r"\[[.:]\]|[<>\[\]]")
 _FULLWIDTH = {"<": "\uff1c", ">": "\uff1e", "[": "\uff3b", "]": "\uff3d", "(": "\uff08", ":": "\uff1a"}

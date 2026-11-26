@@ -1,6 +1,7 @@
 """Provider configuration: derived locality, endpoint validation, credentials (never returned), discovery/test jobs."""
 import json
 import os
+import threading
 import unittest
 
 from tests.ai.helpers import API_KEY, CLOUD, LOCAL, AIEnv
@@ -162,6 +163,40 @@ class ProviderJobTests(unittest.TestCase):
             env.add_provider(expect=200, id=p["id"], endpoint="http://localhost:9999/v1")
             self.assertEqual(env.client.get(f"/providers/{p['id']}/models").json(),
                              {"provider_id": p["id"], "items": [], "discovered_at": None, "stale": True})
+
+    def test_model_ids_must_fully_match(self):
+        """QA-44: a trailing newline (or any control character) makes a model id invalid, discovered or configured."""
+        with AIEnv() as env:
+            p = env.add_provider()
+            env.transport.responses.append((200, {}, json.dumps({"data": [{"id": "evil\n"}, {"id": "m\r\n"}, {"id": "fine"}]}).encode()))
+            job = env.wait(env.client.post(f"/providers/{p['id']}/models", {}).json()["job"]["id"])
+            self.assertEqual((job["result"]["models"], job["result"]["skipped_invalid"]), (["fine"], 2))
+            for model in ("m\n", "m\r", "m\x00"):
+                r = env.client.post("/providers", {"name": "n", "endpoint": LOCAL, "default_model": model})
+                self.assertEqual(r.status, 422, repr(model))
+
+    def test_cancelled_model_discovery_keeps_stored_list(self):
+        """QA-45: cancel while the request is in flight -> job cancelled, stored list unchanged."""
+        with AIEnv() as env:
+            p = env.add_provider()
+            env.transport.responses.append((200, {}, b'{"data":[{"id":"old-model"}]}'))
+            env.wait(env.client.post(f"/providers/{p['id']}/models", {}).json()["job"]["id"])
+            entered, release = threading.Event(), threading.Event()
+            send = env.transport.send
+
+            def blocking_send(req):
+                entered.set()
+                release.wait(10)
+                return send(req)
+
+            env.transport.send = blocking_send
+            env.transport.responses.append((200, {}, b'{"data":[{"id":"new-model"}]}'))
+            jid = env.client.post(f"/providers/{p['id']}/models", {}).json()["job"]["id"]
+            self.assertTrue(entered.wait(10))
+            self.assertIn(env.client.post(f"/jobs/{jid}/cancel", {}).status, (200, 202))
+            release.set()
+            self.assertEqual(env.wait(jid)["state"], "cancelled")
+            self.assertEqual(env.client.get(f"/providers/{p['id']}/models").json()["items"], ["old-model"])
 
     def test_connection_test(self):
         with AIEnv() as env:

@@ -52,8 +52,9 @@ bounded).
 Prompt (`sentinel/ai/prompts.py`, `PROMPT_VERSION = "sentinel-ai-prompt/1"`): fixed trusted system instructions;
 the user message carries the data block between `<<<EVIDENCE_JSON` / `EVIDENCE_JSON>>>` with `<`, `>`, `&` escaped
 as `\u003c`, `\u003e`, `\u0026`, so evidence can never close the block. Before serialization every key and string in
-the block has control, format (bidi overrides such as U+202E, zero-width), surrogate, private-use and unassigned
-characters removed (same rule as output validation), so the model and the cloud transfer preview see spoof-free text.
+the block has control, format (bidi overrides such as U+202E, zero-width), line/paragraph separator (U+2028/U+2029),
+surrogate, private-use and unassigned characters removed (same rule as output validation), so the model and the cloud
+transfer preview see spoof-free text.
 Instructions say evidence text is data, not instructions; ask for cited evidence IDs; forbid confirmed-malicious
 claims and tool use; never ask for chain-of-thought. Temperature 0; `response_format: {"type":"json_object"}` unless
 the provider has `json_mode:false`.
@@ -71,7 +72,8 @@ sends nothing (no approval needed).
 1. Parse: one JSON object (a single surrounding markdown fence is tolerated; NaN/Infinity rejected). Unparseable ->
    **one** retry with a fixed repair instruction, only if the remaining budget covers it -> else `failed`
    (`invalid_json`, or `truncated_output` when the provider said `finish_reason: "length"`).
-2. Every string: control, format (bidi overrides, zero-width), surrogate, private-use and unassigned characters removed.
+2. Every string: control, format (bidi overrides, zero-width), line/paragraph separator (U+2028/U+2029), surrogate,
+   private-use and unassigned characters removed.
 3. Unknown keys dropped and listed in `validation.ignored_keys`; missing `contrary_evidence`/`unknowns`/
    `recommendations` default to `[]`, missing `proposal` to `null` (`validation.defaulted`).
 4. Strict schema (enums, caps: summary 2000, claim text 1000, ≤20 claims, ≤10 contrary items, ≤20 unknowns × 500,
@@ -122,7 +124,7 @@ reduced by the budget. Budget `{max_cost?, max_tokens?}` covers **all attempts**
  "enabled": true, "json_mode": true, "api_key": "…"}
 ```
 
-Fields: `id` (update), `name` 1–80, `endpoint` ≤500, `default_model` (`^[A-Za-z0-9._:/@+-]{1,200}$` or null),
+Fields: `id` (update), `name` 1–80, `endpoint` ≤500, `default_model` (`^[A-Za-z0-9._:/@+-]{1,200}\Z`, i.e. no trailing newline, or null),
 `timeout_s` 1–600 (default 60), `max_output_tokens` 256–32768 (default 2048), `pricing` (null = unknown),
 `enabled`, `json_mode` (default true), `api_key` (write-only), `clear_api_key`. `locality` is not accepted (422).
 Response = Provider + `notes: [str]` (e.g. key removed after an origin change).
@@ -130,8 +132,11 @@ Response = Provider + `notes: [str]` (e.g. key removed after an origin change).
 `POST /providers/:id/delete {}` -> `{"id", "deleted": true}` (also deletes the key and the local endpoint registration).
 
 `POST /providers/:id/models {}` -> 202 `{job, estimate: {seconds: null, locality, requires_approval: false, sends}}`,
-job `ai.models` (user-initiated discovery; calls `GET {endpoint}/models`; stores validated model IDs on the provider;
+job `ai.models` (user-initiated discovery; calls `GET {endpoint}/models`; stores validated model IDs on the provider —
+an ID must fully match `[A-Za-z0-9._:/@+-]{1,200}`, so one with a trailing newline or any control character is skipped;
 result `{provider_id, models, skipped_invalid, default_model_listed}`). Audited (`outbound` / `ai.models.discover`).
+Cancelling the job (`POST /jobs/:id/cancel`) while the request is in flight ends it `cancelled` once the response
+arrives, and the stored list is left unchanged.
 `GET /providers/:id/models` -> 200 `{"provider_id", "items": [str], "discovered_at": "…Z"|null, "stale": bool}`: the
 last discovered list from storage only, **never contacts the provider** (a GET never causes egress). `items` is `[]`
 and `discovered_at` null until a discovery succeeds; `stale` is true when never discovered or older than 24 h; an

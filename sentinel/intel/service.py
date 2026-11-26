@@ -45,7 +45,7 @@ LOOKUP_PARAMS_SCHEMA = {"type": "object", "required": ["indicators", "providers"
                                                      "items": {"type": "string", "enum": sorted(ALL)}}}}
 RESEARCH_SCHEMA = {"type": "object", "required": ["indicators", "providers"], "additionalProperties": False,
                    "properties": {**LOOKUP_PARAMS_SCHEMA["properties"],
-                                  "investigation_id": {"type": ["string", "null"], "pattern": r"^inv_[0-9a-f]{28}$"},
+                                  "investigation_id": {"type": ["string", "null"], "pattern": r"^inv_[0-9a-f]{28}\Z"},
                                   "force_refresh": {"type": "boolean"},
                                   "approval_id": {"type": ["string", "null"], "maxLength": 64}}}
 CONFIG_SCHEMA = {"type": "object", "additionalProperties": False,

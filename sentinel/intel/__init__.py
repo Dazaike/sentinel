@@ -17,7 +17,7 @@ def init(ctx):
     ctx.services["intel"] = svc
     ctx.jobs.register(JobType(JOB_TYPE, run=svc.run_job, pool="light", timeout_s=900,
                               params_schema={"type": "object", "required": ["research_id"], "additionalProperties": False,
-                                             "properties": {"research_id": {"type": "string", "pattern": r"^rsr_[0-9a-f]{28}$"}}},
+                                             "properties": {"research_id": {"type": "string", "pattern": r"^rsr_[0-9a-f]{28}\Z"}}},
                               description="User-initiated, approved intelligence lookups against fixed provider endpoints"))
     ctx.policy.register_binder(ACTION, svc.bind, params_schema=LOOKUP_PARAMS_SCHEMA, ttl_s=300)
 

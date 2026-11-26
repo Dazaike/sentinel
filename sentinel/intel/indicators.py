@@ -15,8 +15,8 @@ URL_MODES = ("host", "full_url")
 MAX_URL = 2048
 MAX_TEXT = 200
 
-_HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
-_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_HEX64 = re.compile(r"^[0-9a-fA-F]{64}\Z")
+_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 _BAD_CHARS = re.compile(r"[\x00-\x20\x7f-\x9f\\\"<>^`{|}\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
 _TEXT_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
 # Special-use / private-namespace TLDs: never publicly resolvable, so a lookup could only leak internal names.
@@ -24,11 +24,22 @@ SPECIAL_TLDS = frozenset({"localhost", "local", "localdomain", "internal", "intr
                           "arpa", "test", "invalid", "example", "onion", "alt"})
 # full_url mode (QA-04): a query parameter is sent only if its name is on this allow-list and its value is short and plain;
 # any other parameter is dropped. A name that looks secret-bearing rejects the whole URL (``sensitive_url``).
+# ``;name=value`` path parameters (``;jsessionid=``) are always dropped (QA-47).
 SAFE_QUERY_NAMES = frozenset({"id", "file", "filename", "name", "page", "type", "format", "ext", "v", "ver", "version",
                               "lang", "dl", "download"})
 _SAFE_QUERY_VALUE = re.compile(r"[A-Za-z0-9._-]{1,40}")
-_SECRET_QUERY_NAME = re.compile(r"auth|token|secret|pass|pwd|key|sig|session|sess|sid|code|cred|jwt|bearer|cookie|otp|"
-                                r"nonce|ticket|hmac|saml|oauth|access|login|user|mail|phone|account|private")
+# Secret-looking names are matched per name token (split on punctuation, camelCase and digits; QA-48), so ``keyword``,
+# ``design`` or ``assessment`` pass while ``auth``, ``access_token``, ``X-Amz-Signature`` and ``sessionToken`` do not.
+_NAME_TOKEN = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+_SECRET_NAME_TOKENS = frozenset({
+    "auth", "authn", "authz", "authorization", "authentication", "authkey", "authcode", "token", "tokens", "secret",
+    "secrets", "pass", "passwd", "password", "passphrase", "pwd", "pw", "key", "keys", "sig", "sign", "signature",
+    "session", "sess", "sessid", "sid", "code", "cred", "creds", "credential", "credentials", "jwt", "bearer", "cookie",
+    "otp", "nonce", "ticket", "hmac", "saml", "oauth", "sso", "csrf", "xsrf", "access", "login", "user", "username",
+    "userid", "mail", "email", "phone", "account", "private"})
+# Unambiguous secret roots also inside a single token (``PHPSESSID``, ``jsessionid``, ``apikey``, ``accesstoken``).
+_SECRET_NAME_PART = re.compile(r"token|secret|passw|pwd|sessid|sessionid|apikey|accesskey|privatekey|signature|credential|"
+                               r"jwt|bearer|cookie|csrf|xsrf|oauth|saml")
 
 
 class IndicatorError(ValueError):
@@ -86,23 +97,38 @@ def _host(host):
     return "ip", normalize_ip(host)
 
 
+def _secret_name(name):
+    """True when a (decoded) parameter name has a secret-looking token."""
+    for part in _NAME_TOKEN.findall(name):
+        part = part.lower()
+        if part in _SECRET_NAME_TOKENS or _SECRET_NAME_PART.search(part):
+            return True
+    return False
+
+
 def _full_url_query(query):
     """Allow-listed ``name=value`` pairs of ``query`` (raw form kept), or IndicatorError for a secret-looking name."""
     kept = []
     for piece in query.split("&"):
         name, _, value = piece.partition("=")
-        name = unquote_plus(name).lower()
-        if _SECRET_QUERY_NAME.search(re.sub(r"[^a-z0-9]", "", name)):
+        name = unquote_plus(name)
+        if _secret_name(name):
             raise IndicatorError("sensitive_url", "URL has a query parameter that may carry a secret (token, key, signature, "
                                                   "session, credentials); look up the host instead")
-        if name in SAFE_QUERY_NAMES and _SAFE_QUERY_VALUE.fullmatch(value):
+        if name.lower() in SAFE_QUERY_NAMES and _SAFE_QUERY_VALUE.fullmatch(value):
             kept.append(piece)
     return "&".join(kept)
 
 
+def _full_url_path(path):
+    """``path`` without ``;params`` on any segment (``/a;jsessionid=X/b;v=1`` -> ``/a/b``); ``/`` when empty."""
+    return "/".join(seg.split(";", 1)[0] for seg in path.split("/")) or "/"
+
+
 def normalize_url(value, mode="host"):
     """Returns ``(type, value)``. ``host`` mode reduces the URL to its host (domain/ip); ``full_url`` keeps
-    scheme/host/port/path plus only allow-listed query parameters, with userinfo and fragment stripped."""
+    scheme/host/port/path (without ``;params``) plus only allow-listed query parameters, with userinfo and fragment
+    stripped."""
     if mode not in URL_MODES:
         raise IndicatorError("invalid_mode", "mode must be host or full_url")
     if len(value) > MAX_URL or _BAD_CHARS.search(value):
@@ -124,7 +150,7 @@ def normalize_url(value, mode="host"):
     if port is not None and port != (443 if scheme == "https" else 80):
         netloc += f":{port}"
     query = _full_url_query(u.query)
-    return "url", f"{scheme}://{netloc}{u.path or '/'}" + (f"?{query}" if query else "")
+    return "url", f"{scheme}://{netloc}{_full_url_path(u.path)}" + (f"?{query}" if query else "")
 
 
 def normalize_text(value):

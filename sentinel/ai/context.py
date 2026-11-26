@@ -21,7 +21,7 @@ EVIDENCE_PAGE = 200
 EXCLUDED_PREFIXES = ("ai.", "deep.")
 BINARY_KEY = re.compile(r"(?i)^(raw|raw_bytes|bytes|b64|base64|data_b64|blob|hexdump|hex|code|decompiled|pseudocode|"
                         r"disassembly|assembly|asm|dump|memory_dump|minidump)$")
-SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+SHA256 = re.compile(r"^[0-9a-fA-F]{64}\Z")
 KNOWN_COLUMNS = {
     "autoruns": ["Entry", "Category", "Entry Location", "Signer", "VT detection", "Image Path", "Launch String", "SHA-256"],
     "sigcheck": ["Path", "Verified", "Publisher", "Date", "SHA256"],
