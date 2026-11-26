@@ -24,7 +24,7 @@ import { sandboxStartGate } from "@/features/sandbox/gate"
 import { BackendCard, StatusPanel } from "@/features/sandbox/SandboxView"
 import { ReportView } from "@/features/sandbox/session"
 import { CopyValue, JsonText, UntrustedText } from "@/features/shared/kit"
-import { StaticOverview } from "@/features/static/StaticTab"
+import { StaticOverview, StaticTab } from "@/features/static/StaticTab"
 import { fxStatic } from "@/features/static/__fixtures__/static"
 import { discoverModels, getProviderModels } from "@/lib/v1/api"
 import { followJob } from "@/lib/v1/jobs"
@@ -197,6 +197,43 @@ describe("QA-37: bidi control characters in untrusted text", () => {
       html(<TimelineView t={captured("hist_timeline", T.timeline, spoof)} />),
     ]
     for (const m of rendered) expect(BIDI.test(m)).toBe(false)
+  })
+
+  test("test_ok_bidi_controls_visible_in_every_pass2_view_with_adversarial_data", () => {
+    // Phase 3 guard for the QA-37 fix (JSX runtime wrapper, `ui/src/lib/jsx/`): the spoof string in every free-text
+    // field of every pass 2 view, the static overview and the evidence cards is shown with visible ⟨U+…⟩ markers.
+    const spoof = "invoice\u202Efdp.exe"
+    const nodes: React.ReactNode[] = [
+      <ReportView key="a" report={captured("sbxmock_report", T.sandboxReportEnvelope, spoof).report} />,
+      <StatusPanel key="b" s={captured("sbx_status", T.sandboxStatus, spoof)} />,
+      <ExportResultView key="c" exp={captured("hist_export_html", T.exportResult, spoof)} format="html" onDownload={() => {}} />,
+      <FunctionPseudocode key="d" f={captured("deep_function", T.functionDetail, spoof)} />,
+      <ComparisonView key="e" c={captured("deep_comparison", T.comparison, spoof)} referenceName={spoof} />,
+      <HistoryView key="f" h={captured("hist_history_after", T.history, spoof)} />,
+      <GraphView key="g" g={captured("hist_graph", T.graph, spoof)} />,
+      <ReplayView key="h" r={captured("hist_replay_rules", T.replay, spoof)} />,
+      <BaselineComparisonView key="i" c={captured("hist_baseline_compare", T.baselineComparison, spoof)} />,
+      <StaticOverview key="j" r={parse(T.staticResult, hostile(fxStatic, "", spoof))} />,
+      ...fxEvidence.map((e) => <EvidenceCard key={e.id} e={parse(T.evidence, hostile(e, "", spoof))} />),
+    ]
+    for (const n of nodes) {
+      const m = html(n)
+      expect(BIDI.test(m)).toBe(false)
+    }
+    expect(html(nodes[0])).toContain("⟨U+202E⟩")
+  })
+
+  test("test_finding_bidi_controls_raw_in_prefilled_input_values", () => {
+    // QA-39: the QA-37 runtime wrapper deliberately skips `value`, so the Static tab's "File to analyze" field,
+    // prefilled from the snapshot's sample-controlled path (StaticTab.tsx:517, :536), shows ".\invoiceexe.pdf" for
+    // "invoice<RLO>fdp.exe" — the file the user is about to register.
+    const snap = fxEvidence[0]
+    const data = snap.data as Record<string, unknown>
+    const record = { ...(data.record as Record<string, unknown>), path: "C:\\Users\\Public\\invoice\u202Efdp.exe" }
+    const m = html(<StaticTab investigationId="inv_qa" evidence={[{ ...snap, data: { ...data, record } }]} onChanged={() => {}} />)
+    const input = /<input[^>]*value="([^"]*)"/.exec(m)
+    expect(input?.[1]).toContain("fdp.exe")
+    expect(BIDI.test(input?.[1] ?? "")).toBe(false)
   })
 })
 
