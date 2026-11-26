@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 
 from sentinel.foundation.credentials import default_protector
@@ -119,6 +120,20 @@ class RedactionTests(unittest.TestCase):
                           "at fe80::1%eth0.": "at <private-ip>.", "oid 10.0.0.1.5": "oid 10.0.0.1.5"}.items():
             with self.subTest(src=src):
                 self.assertEqual(self.t(src), want)
+
+    def test_adversarial_long_strings_redact_in_linear_time(self):
+        """QA-53: a 64k-char sample-controlled string (Windows command lines reach 32,767) redacts in well under 1 s."""
+        n = 64000
+        shapes = {"a_": "a_", "1.": "1.", "a=": "a=", "-a ": "-a ", "dotted ipv4": "1.2.3.", "camelCase": "aBc",
+                  "token_": "token_", "a:": "a:", "--a": "--a", "?a=": "?a=", "-eyJ": "-eyJaaaaaaaaaa", "a.a@": "a.a@",
+                  "pem header": "-----BEGIN RSA PRIVATE KEY-----", "ipv6 zone": "::1%a", "userinfo": "://a:",
+                  "net user": "net user ", "curl": "curl -u", "ip list": "10.0.0.1 "}
+        for name, unit in shapes.items():
+            s = unit * (n // len(unit) + 1)
+            with self.subTest(shape=name):
+                start = time.perf_counter()
+                R.text(s)
+                self.assertLess(time.perf_counter() - start, 1.0)
 
 
 class CredentialTests(unittest.TestCase):
