@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { isValidElement, type ReactElement, type ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { CopyButton, CopyValue } from "@/features/shared/kit"
-import { displayProps, displayText, hasBidiControls, showControls } from "./display"
+import { displayProps, displayText, hasBidiControls, restoreControls, showControls } from "./display"
 
 const RLO = "\u202E"
 const spoof = `invoice${RLO}fdp.exe`
@@ -23,6 +23,14 @@ describe("showControls", () => {
     const s = "שלום مرحبا 👩‍💻 plain.exe"
     expect(showControls(s)).toBe(s)
     expect(hasBidiControls(s)).toBe(false)
+  })
+
+  test("restoreControls inverts showControls for editable fields (QA-39); other text is unchanged", () => {
+    const all = "\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
+    expect(restoreControls(showControls(`a${all}b`))).toBe(`a${all}b`)
+    expect(restoreControls(showControls(spoof))).toBe(spoof)
+    expect(restoreControls(`${showControls(spoof)}x`)).toBe(`${spoof}x`) // an edit after the marker
+    for (const s of ["C:\\plain\\a.exe", "⟨U+0041⟩", "⟨U+202e⟩", "⟨U+202E", "U+202E⟩"]) expect(restoreControls(s)).toBe(s)
   })
 })
 
