@@ -113,7 +113,8 @@ artifact_max_bytes=512 MiB, artifact_roots=None, sse_max_streams=4, sse_max_life
   `db.backup_before_upgrade(migration_sets, *, backup_dir=None, keep=3) -> path|None`; `db.schema_version()`; `db.backup(dest)`.
 - Backup/migration guidance: `build_app` writes **one** pre-upgrade copy per startup, before the first migration, and only when the
   database already has applied versions and some package has pending ones (none on a fresh install, none when nothing is pending),
-  with the SQLite backup API to `<data_dir>/backups/sentinel-<UTC stamp>-v<old version>.db`; older copies are pruned to the newest 3.
+  with the SQLite backup API to `<data_dir>/backups/sentinel-<UTC stamp>-v<old version>.db`; older copies are pruned so that the new
+  copy plus the newest 2 others remain (the copy just written is never pruned, even if older files carry later stamps).
   To roll back, stop Sentinel and copy the backup over `sentinel.db` (delete `sentinel.db-wal`/`-shm`). An applied version may never
   be renamed or edited — add a new version.
 
@@ -417,13 +418,17 @@ max_redirects=3, actor="user", request_id=None) -> OutboundResponse(status, head
   ciphertext in SQLite; unavailable -> `feature_unavailable`. Never return or log secrets.
 - `ctx.redactor.text(s) -> (str, changed)`, `ctx.redactor.redact(obj) -> (copy, [changed JSON paths])`. Placeholders:
   `<user> <computer> <email> <sid> <private-ip> <redacted>`; covers profile paths, configured usernames/computer names,
-  account arguments (`/user:x`, `/u:x`, `--user x`, `user=x`), CLI secrets (any `--flag`/`/flag:` whose name contains
-  pass/pwd/token/secret/key/auth/credential, `password=`, `aws_secret_access_key=`-style keys, `curl -u user:pass`,
-  `sshpass`/`psexec -p`, `7z`/`rar`/`mysql -p<pw>`, Bearer/Basic, URL userinfo), secret query params (any name with a
-  token/auth/key/sig/signature/password/secret/code/credential/session segment, e.g. `refresh_token`, `X-Amz-Signature`),
-  well-known tokens (AKIA/ASIA, sk-, gh?_, github_pat_, glpat-, xox?-, Slack webhooks, AIza, sk_/rk_live|test_, whsec_, npm_,
-  hf_, SendGrid, JWT, PEM keys), emails, SIDs, private/loopback/link-local IPv4 and IPv6 (incl. ULA `fc00::/7`, `fec0::/10`;
-  optional). Dict keys that name secrets are replaced wholesale.
+  account arguments (`/user:x`, `/u:x`, `--user x`, `user=x`), CLI secrets (any `--flag`/`/flag:`/`-Flag` with a whole
+  pass/pwd/token/secret/key/auth/credential name segment, segments split by `-`, `_` or a camelCase change, e.g. `--api-key`,
+  `-AccessToken`, not `-PassThru`/`--hotkey`/`/passive`; the space-separated value is never a following `-switch`, `/switch` or
+  `(expression)`; URL `host:port/path` is not a flag), key/value secrets (`password=`, `aws_secret_access_key=`, camelCase
+  `accessToken=`/`"refreshToken":`), `curl -u user:pass`/`-uuser:pass`, `sshpass`/`psexec -p`, `7z`/`rar`/`mysql -p<pw>`,
+  `sqlcmd`/`osql`/`bcp -P`, `schtasks /p`/`/rp`, `net user <name> <pw>`, `net use <unc> <pw>`, `ConvertTo-SecureString <pw>`
+  (and `"<pw>" | ConvertTo-SecureString`), Bearer/Basic, URL userinfo), secret query params (any name with a
+  token/auth/key/sig/signature/password/secret/code/credential/session segment, e.g. `refresh_token`, `sessionToken`,
+  `X-Amz-Signature`), well-known tokens (AKIA/ASIA, sk-, gh?_, github_pat_, glpat-, xox?-, Slack webhooks, AIza, sk_/rk_live|test_,
+  whsec_, npm_, hf_, SendGrid, JWT, PEM keys), emails, SIDs, private/loopback/link-local IPv4 and IPv6 (incl. ULA `fc00::/7`,
+  `fec0::/10`, also before a sentence-ending `.`; optional). Dict keys that name secrets are replaced wholesale.
 - `ctx.audit.record(category, action, *, outcome="ok", actor="system", target=None, details=None, request_id=None)`;
   categories `approval, rules, outbound, job, execution, settings, artifact, credential, investigation, system`; details are redacted.
 - `ctx.settings.register(key, *, schema, default, description="", owner)`, `get(key)`, `set(key, value, *, expected_revision=None)`,

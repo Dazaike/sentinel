@@ -13,32 +13,68 @@ SECRET_KEY = re.compile(r"(?i)(?:^|[_.-])(?:pass(?:word|wd)?|pwd|secret|token|ap
                         r"credentials?|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|x-token)(?:$|[_.-])")
 
 _VALUE = r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)"  # one (optionally quoted) argument value
-# Words naming a secret, matched as a whole segment of a key (segments are separated by "_", "." or "-").
+_ARG = r"(\"[^\"]*\"|'[^']*'|[^\s\"'/*][^\s\"']*)"  # a positional Windows argument (not a /switch or a * prompt)
+_DASH_ARG = r"(\"[^\"]*\"|'[^']*'|[^\s\"'-][^\s\"']*)"  # a value that is not the next -switch
+# Words naming a secret, matched as a whole segment of a key: segments are separated by "_", "." or "-" (flags: "_"
+# or "-"), and a lower->upper case change ("accessToken", "-ApiKey") starts a new segment.
+_CAMEL = r"(?:[A-Za-z0-9]*(?-i:[a-z0-9])(?=(?-i:[A-Z])))?"
 _FLAG_WORD = r"(?:pass(?:word|wd|phrase)?|pwd|token|secret|api[-_]?key|apikey|key|auth|credentials?)"
 _KV_WORD = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|apikey|api[-_]?key|credentials?|accountkey|"
             r"(?:access|private|account|signing|session|client|master|encryption|storage)[-_]?key)")
 _QUERY_WORD = (r"(?:token|auth|key|apikey|sig|signature|pass(?:word|wd)?|pwd|secret|code|credentials?|session|"
                r"sessionid|sid|jwt|otp)")
+_CMD_END = r"(?=[ \t]*(?:[/\r\n\"'|&;)]|$))"  # end of a command, its next /switch or a separator (not prose)
 
+# Each pattern: group 1 kept, group 2 replaced by the placeholder, optional group 3 kept.
 _SECRETS = [
-    # --password=x  -password x  /token:x  --passphrase=x  --client-secret x  --api-key x  /auth:x  --gkey x
-    re.compile(r"(?i)((?<![\w-])(?:--?|/)[A-Za-z0-9_-]*?" + _FLAG_WORD + r"[A-Za-z0-9_-]*(?:[=:]|\s+))" + _VALUE),
-    # password=x  token: x  aws_secret_access_key=x  "refresh_token": "x"  (key/value in text)
-    re.compile(r"(?i)((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*" + _KV_WORD + r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[=:]\s*)"
-               r"(\"[^\"]*\"|'[^']*'|[^\s&\"',;]+)"),
+    # ConvertTo-SecureString "pw" -AsPlainText   ConvertTo-SecureString -AsPlainText -Force -String pw
+    re.compile(r"(?i)(\bConvertTo-SecureString(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)" + _DASH_ARG),
+    # "pw" | ConvertTo-SecureString -AsPlainText
+    re.compile(r"(?i)()(\"[^\"]*\"|'[^']*')(\s*\|\s*ConvertTo-SecureString\b)"),
+    # net user bob pw /add   net use Z: \\host\share pw /user:bob
+    re.compile(r"(?i)(\bnet1?(?:\.exe)?[ \t]+user[ \t]+(?:\"[^\"]*\"|[^\s\"/]\S*)[ \t]+)" + _ARG + _CMD_END),
+    re.compile(r"(?i)(\bnet1?(?:\.exe)?[ \t]+use[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?\\\\[^\s\"]+[ \t]+)" + _ARG + _CMD_END),
+    # --password=x  -password x  /token:x  --passphrase=x  --client-secret x  --api-key x  /auth:x  -AccessToken x
+    # (a value-less switch keeps the next -switch, /switch or (expression); "://host:" is not a /flag)
+    re.compile(r"(?i)((?<![\w:/-])(?:--?|/)(?:[A-Za-z0-9]+[-_])*" + _CAMEL + _FLAG_WORD +
+               r"(?:[-_][A-Za-z0-9]+)*(?:[=:]|\s+(?![\s(/-])))" + _VALUE),
+    # password=x  token: x  aws_secret_access_key=x  "refresh_token": "x"  accessToken=x  (key/value in text)
+    re.compile(r"(?i)((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*" + _CAMEL + _KV_WORD +
+               r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s&\"',;]+)"),
     re.compile(r"(?i)(\bbearer\s+)([^\s\"',;]{8,})"),
     re.compile(r"(?i)(\bbasic\s+)([A-Za-z0-9+/=]{8,})"),
     re.compile(r"(://[^/\s:@]+:)([^@\s/]+)(@)"),  # scheme://user:pass@host
-    # ?token=  &auth=  ?refresh_token=  ?session_token=  ?X-Amz-Signature=  ?X-Amz-Credential=  ?sig=  ?code= ...
-    re.compile(r"(?i)([?&](?:[A-Za-z0-9]+[_.-])*" + _QUERY_WORD + r"(?:[_.-][A-Za-z0-9]+)*=)([^&#\s]+)"),
+    # ?token=  &auth=  ?refresh_token=  ?session_token=  ?sessionToken=  ?X-Amz-Signature=  ?sig=  ?code= ...
+    re.compile(r"(?i)([?&](?:[A-Za-z0-9]+[_.-])*" + _CAMEL + _QUERY_WORD + r"(?:[_.-][A-Za-z0-9]+)*=)([^&#\s]+)"),
     # curl -u user:pass  --user user:pass  --proxy-user user:pass
     re.compile(r"(?i)((?<![\w-])(?:-u|-U|--user|--proxy-user)(?:\s+|=))(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s\"':]*:[^\s\"']+)"),
-    # sshpass -p pw  psexec ... -p pw
-    re.compile(r"(?i)(\b(?:sshpass|psexec(?:64)?|paexec)(?:\.exe)?\b[^\r\n]*?\s-p\s*)" + _VALUE),
-    # 7z x -ppw  rar -ppw  mysql -ppw
-    re.compile(r"(?i)(\b(?:7z|7za|7zr|rar|unrar|winrar|mysql|mysqldump|mysqladmin)(?:\.exe)?\b[^\r\n]*?\s-p)"
-               r"(\"[^\"]*\"|'[^']*'|[^\s\"'-][^\s\"']*)"),
 ]
+
+
+def _command(programs):
+    """``(program)(rest of the line)``: the scope of a program's own switches."""
+    return re.compile(r"(?i)(\b(?:" + programs + r")(?:\.exe)?\b)([^\r\n]*)")
+
+
+# (command line, switch pattern applied to every occurrence in the rest of that line)
+_IN_COMMAND = [
+    # sshpass -p pw  psexec ... -p pw
+    (_command(r"sshpass|psexec(?:64)?|paexec"), re.compile(r"(?i)(\s-p\s*)" + _VALUE)),
+    # 7z x -ppw  rar -ppw  mysql -ppw
+    (_command(r"7z|7za|7zr|rar|unrar|winrar|mysql|mysqldump|mysqladmin"), re.compile(r"(?i)(\s-p)" + _DASH_ARG)),
+    # curl -ubob:pw  curl -Uproxyuser:pw  (attached short option)
+    (_command(r"curl"), re.compile(r"(\s-[uU])(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s\"':-][^\s\"':]*:[^\s\"']+)")),
+    # schtasks ... /u bob /p pw /ru bob /rp pw
+    (_command(r"schtasks"), re.compile(r"(?i)(\s/r?p[ \t]+)" + _ARG)),
+    # sqlcmd -U sa -P pw  osql -Ppw  bcp ... -P pw  (lower-case -p is another switch)
+    (_command(r"sqlcmd|osql|isql|bcp"), re.compile(r"(\s-P[ \t]*)" + _DASH_ARG)),
+]
+
+
+def _fill(m):
+    return m.group(1) + PH["secret"] + (m.group(3) if m.lastindex and m.lastindex >= 3 else "")
+
+
 _BARE_SECRETS = [
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS access key ids
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/Anthropic style
@@ -62,8 +98,10 @@ _PROFILE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)(?!public\b|default\b|all u
 # Account names in arguments: /user:bob  /u:bob  --user=bob  --username bob  user=bob  login=bob
 _USER_ARG = re.compile(r"(?i)((?<![\w-])(?:/|--?)(?:user(?:name)?|u)[:=]|(?<![\w-])--?user(?:name)?\s+|"
                        r"(?<![A-Za-z0-9])(?:user(?:name)?|login)=)(?!<)(\"[^\"]*\"|'[^']*'|[^\s\"',;&]+)")
-_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
-_IPV6 = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4})(?:%[\w.-]+)?(?![\w:.])")
+# A trailing "." is allowed when it ends a sentence ("beacon to 10.0.0.5."), not when another label/octet follows.
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
+_IPV6 = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4})"
+                   r"(?:%[\w-]+(?:\.[\w-]+)*)?(?![\w:]|\.[0-9A-Fa-f])")
 
 
 def _private(a):
@@ -96,7 +134,9 @@ class Redactor:
             return s, False
         out = s
         for rx in _SECRETS:
-            out = rx.sub(lambda m: m.group(1) + PH["secret"] + (m.group(3) if m.lastindex and m.lastindex >= 3 else ""), out)
+            out = rx.sub(_fill, out)
+        for line, rx in _IN_COMMAND:
+            out = line.sub(lambda m: m.group(1) + rx.sub(_fill, m.group(2)), out)
         for rx in _BARE_SECRETS:
             out = rx.sub(PH["secret"], out)
         out = _PROFILE.sub(lambda m: m.group(1) + PH["user"], out)
