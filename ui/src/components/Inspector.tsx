@@ -9,6 +9,8 @@ import { SevBadge, SevCounts } from "@/components/sev"
 import { api } from "@/lib/api"
 import { connKey, fmtTime, mb, SEVN } from "@/lib/format"
 import type { Conn, FlagTuple, Live, ModuleDetail, ModuleSummary, Proc, Selection, View } from "@/lib/types"
+import { ExplainButton } from "@/features/investigations/explain"
+import { connTarget, findingTarget, procTarget } from "@/features/investigations/targets"
 
 /** Flags as badges; `dim` renders the flags an exclusion suppressed. */
 function FlagList({ flags, dim }: { flags: FlagTuple[]; dim?: boolean }) {
@@ -130,6 +132,7 @@ function ProcBody({ p, live, extraFlags, select, kill }: { p: Proc; live: Live; 
       )}
       <KV rows={rows} />
       <div className="my-3.5 flex flex-wrap gap-2">
+        <ExplainButton label="Explain process" target={() => procTarget(p)} />
         {p.path && (
           <>
             <Button variant="outline" disabled={hash !== null && "loading" in hash} onClick={() => hashIt(p.path!)}>
@@ -265,7 +268,8 @@ function ModuleFindings({ m, detail, onFinding, go }: { m: ModuleSummary; detail
                   <span className="mt-0.5 block font-mono text-[11px] break-all text-muted-foreground">{f.text}</span>
                 </span>
               </button>
-              <div className="py-1.5 pr-1">
+              <div className="flex py-1.5 pr-1">
+                <ExplainButton icon label="Explain finding" target={() => findingTarget(m.id, f.text)} />
                 <ExcludeIconButton
                   label="Exclude finding"
                   onClick={() => exclude({ kind: "finding", value: f.text, module: m.id, title: "Exclude finding", hint: f.why })}
@@ -335,6 +339,9 @@ export function Inspector({
               ["Local", `${c.la}:${c.lp}`],
             ]}
           />
+          <div className="my-3.5">
+            <ExplainButton label="Explain connection" target={() => connTarget(c)} />
+          </div>
           {c.public && (
             <div className="my-3.5 flex flex-wrap gap-2">
               <ExtLink href={`https://www.virustotal.com/gui/ip-address/${encodeURIComponent(c.ra)}`}>VirusTotal IP</ExtLink>

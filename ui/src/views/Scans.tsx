@@ -9,6 +9,8 @@ import { LevelDot, SevCounts } from "@/components/sev"
 import { fmtTime, SEVN } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { ModuleDetail, ModuleSummary } from "@/lib/types"
+import { ExplainButton } from "@/features/investigations/explain"
+import { findingTarget } from "@/features/investigations/targets"
 
 export interface FocusLine {
   line: number
@@ -125,12 +127,15 @@ function TableOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: 
                     </span>
                   ) : (
                     r.flags.length > 0 && (
-                      <ExcludeIconButton
-                        label="Exclude this row"
-                        onClick={() =>
-                          exclude({ kind: "finding", value: r.key, module: d.id, title: "Exclude finding", hint: r.flags.map((f) => f[1]).join("; ") })
-                        }
-                      />
+                      <span className="flex items-center">
+                        <ExplainButton icon label="Explain this row" target={() => findingTarget(d.id, r.key)} />
+                        <ExcludeIconButton
+                          label="Exclude this row"
+                          onClick={() =>
+                            exclude({ kind: "finding", value: r.key, module: d.id, title: "Exclude finding", hint: r.flags.map((f) => f[1]).join("; ") })
+                          }
+                        />
+                      </span>
                     )
                   )}
                 </TableCell>
