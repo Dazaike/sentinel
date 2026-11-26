@@ -135,13 +135,38 @@ describe("indicators", () => {
 })
 
 describe("links", () => {
-  test("only https provider pages without credentials become links", () => {
-    expect(providerSourceHref("https://www.virustotal.com/gui/file/abc")).toBe("https://www.virustotal.com/gui/file/abc")
-    expect(providerSourceHref("http://malicious.example/x")).toBeNull()
-    expect(providerSourceHref("javascript:alert(1)")).toBeNull()
-    expect(providerSourceHref("https://user:pw@example.com/")).toBeNull()
-    expect(providerSourceHref("https://93.184.216.34/x")).toBeNull()
-    expect(providerSourceHref("not a url")).toBeNull()
+  test("only https pages on the intel providers' own hosts become links", () => {
+    for (const ok of [
+      "https://www.virustotal.com/gui/file/abc",
+      "https://bazaar.abuse.ch/sample/" + "a".repeat(64) + "/",
+      "https://urlhaus.abuse.ch/host/example.test/",
+      "https://urlhaus.abuse.ch/url/12345/",
+      "https://www.abuseipdb.com/check/203.0.113.10",
+      "https://virustotal.com/gui/domain/example.test",
+    ])
+      expect(providerSourceHref(ok)).toBe(ok)
+    expect(providerSourceHref("https://WWW.VirusTotal.com/gui/file/abc")).toBe("https://www.virustotal.com/gui/file/abc")
+  })
+  test("every other URL stays plain text", () => {
+    for (const bad of [
+      "https://example.com/report",
+      "https://evil.example/https://www.virustotal.com/",
+      "https://www.virustotal.com.evil.example/gui/file/abc",
+      "https://virustotal.com.evil.example/",
+      "https://evilvirustotal.com/gui/file/abc",
+      "https://sub.www.virustotal.com/gui/file/abc",
+      "https://abuse.ch/",
+      "https://evil.abuse.ch/sample/x/",
+      "https://www.virustotal.com:8443/gui/file/abc",
+      "http://www.virustotal.com/gui/file/abc",
+      "http://malicious.example/x",
+      "javascript:alert(1)",
+      "https://user:pw@www.virustotal.com/",
+      "https://93.184.216.34/x",
+      "not a url",
+    ])
+      expect(providerSourceHref(bad)).toBeNull()
     expect(providerSourceHref(null)).toBeNull()
+    expect(providerSourceHref(undefined)).toBeNull()
   })
 })
