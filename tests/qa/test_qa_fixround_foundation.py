@@ -433,7 +433,12 @@ class ServerFixTests(unittest.TestCase):
         """The served legacy page (the worktree has no ui/dist) only needs what its CSP allows: inline script/handlers
         ('unsafe-inline'), inline style, same-origin fetches; no external script/style/font/image, no form, frame,
         plugin, base or eval (which the policy lacks)."""
-        r = self.legacy.request("GET", "/", token=False)
+        # Lead isolation fix: serve the legacy fallback deterministically, whether or not this tree has a built ui/dist.
+        legacy_root = tempfile.mkdtemp(prefix="sentinel-qa-legacy-")
+        self.addCleanup(shutil.rmtree, legacy_root, True)
+        shutil.copy(os.path.join(self.server.ROOT, "index.html"), legacy_root)
+        with mock.patch.object(self.server, "ROOT", legacy_root):
+            r = self.legacy.request("GET", "/", token=False)
         self.assertEqual(r.status, 200)
         d = self._directives(r.header("Content-Security-Policy"))
         self.assertEqual(d["frame-ancestors"], ["'none'"])

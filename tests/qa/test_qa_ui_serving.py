@@ -71,7 +71,12 @@ class DashboardPageTests(unittest.TestCase):
                 asset = self.legacy.request("GET", "/assets/index-qa.js", token=False)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        legacy = self.page()  # the worktree has no ui/dist: server.py falls back to the legacy index.html
+        # Lead isolation fix: the legacy fallback is served from a root without ui/dist, whatever this tree contains.
+        legacy_root = tempfile.mkdtemp(prefix="sentinel-qa-legacy-")
+        self.addCleanup(shutil.rmtree, legacy_root, True)
+        shutil.copy(os.path.join(self.legacy.server.ROOT, "index.html"), legacy_root)
+        with mock.patch.object(self.legacy.server, "ROOT", legacy_root):
+            legacy = self.page()
         self.assertIn(b"<script>", legacy.body)
         self.assertFalse(re.search(rb"<script(?![^>]*\ssrc=)[^>]*>", built.body))
         built_csp, legacy_csp = built.header("Content-Security-Policy"), legacy.header("Content-Security-Policy")
