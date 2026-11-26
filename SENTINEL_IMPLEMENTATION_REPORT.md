@@ -43,7 +43,8 @@ intel 7), counted from the composed router. Migrations: `1 foundation_core, 100 
   ownership. The lead reviewed and merged with `--no-ff`.
 - Waves as specified: Wave 0 foundation; Wave 1 static, intel, AI, rules, frontend pass 1 (merged in that order after a
   reconciliation pass of the frontend against the real backends); Wave 2 sandbox, deep, history, frontend pass 2; Wave 3
-  QA phase 1 (backend), phase 2 (UI), fix round 1 by the owning agents, QA phase 3 (re-verification).
+  QA phase 1 (backend), phase 2 (UI), fix round 1 by the owning agents, QA phase 3 (re-verification), fix round 2
+  (owners grouped into three sessions to save usage), QA phase 4 (narrow re-verification).
 - Deviations, all recorded in the ledger:
   - Agents 7 and 9 started before static analysis and frontend pass 1 merged (no dependency on them).
   - The session was paused at the user's request because of usage; two agents (frontend pass 2, QA phase 1) were stopped
@@ -51,6 +52,8 @@ intel 7), counted from the composed router. Migrations: `1 foundation_core, 100 
     completed the uncommitted pass-2 work. An earlier frontend session had also stopped on an API rate limit.
   - Two fix agents wrote their first edits into the lead's main tree because their tool paths were relative. The lead
     verified the moved changes were identical, cleaned the main tree, and required absolute paths from then on.
+  - The lead edited two QA-owned tests (`d6def7b`) to serve the legacy fallback page from a temporary folder: they
+    assumed no built `ui/dist` exists, which became false once the lead rebuilt it. No assertion was changed.
 
 ## 3. Lead integration changes
 
@@ -74,12 +77,13 @@ intel 7), counted from the composed router. Migrations: `1 foundation_core, 100 
 
 | Command (repo root unless noted) | Result |
 |---|---|
-| `python -m unittest discover -s tests -t .` on final `main` (all packages, integration and QA tests) | **Ran 746 tests, OK** |
+| `python -m unittest discover -s tests -t .` on final `main` (`40a946b`: all packages, integration and QA tests) | **Ran 839 tests, OK** |
 | `ui/`: `tsc -b` | pass |
 | `ui/`: `oxlint` | 0 errors, 10 warnings (all in files that pre-date the upgrade; same count as baseline) |
-| `ui/`: `bun test` | **306 pass, 0 fail** (10 files, incl. QA's UI tests) |
-| `ui/`: `vite build` (production `ui/dist` rebuilt) | builds; main chunk 383 kB; no fixture code in the output |
-| Live smoke: copy of `server.py` + `sentinel/` + `ui/dist` in a temp folder, port 8799, normal monitoring loops running, not elevated | page served with CSP and `X-Frame-Options: DENY`; `/api/live` 267 processes, 119 connections, no error, ~4.4 ms per request; 9 modules; all 8 v1 packages ok; `/api/v1/health` without token 401; investigation created from a live process; history live hook active; timeline 5 items; sandbox `execution_enabled: false` for both backends (Sandboxie-Plus detected, unverified); network outbound disabled; 0 outbound audit rows; `/api/shutdown` stopped it |
+| `ui/`: `bun test` | **309 pass, 0 fail** (10 files, incl. QA's UI tests) |
+| `ui/`: `vite build` (production `ui/dist` rebuilt from final `main`) | builds; main chunk 383 kB; no fixture code in the output |
+| Redaction worst case after QA-53 (`Redactor.text` on 32k-char `a_…`, `1.…`, 36k `token_…`) | 0.025 s, 0.041 s, 0.026 s (was 23 s at 32k) |
+| Live smoke (before fix round 2): copy of `server.py` + `sentinel/` + `ui/dist` in a temp folder, port 8799, normal monitoring loops running, not elevated | page served with CSP and `X-Frame-Options: DENY`; `/api/live` 267 processes, 119 connections, no error, ~4.4 ms per request; 9 modules; all 8 v1 packages ok; `/api/v1/health` without token 401; investigation created from a live process; history live hook active; timeline 5 items; sandbox `execution_enabled: false` for both backends (Sandboxie-Plus detected, unverified); network outbound disabled; 0 outbound audit rows; `/api/shutdown` stopped it |
 | Live smoke restart on the same data | investigation persisted; no migration, no backup written; 0 outbound audit rows |
 
 Demonstrated in integration tests with harmless fixtures (in-process server, fake transports, synthetic PE files):
@@ -108,8 +112,18 @@ merged into QA-22). The owners fixed all of them in fix round 1; each fix makes 
 | Agent 9 history | QA-10 recorder stop and join, QA-18 cleanup target, QA-28 bidi in exports, QA-30 TLD-wide wildcards |
 | Lead | QA-14, QA-38 |
 
-Independent re-verification by QA (phase 3): see `SENTINEL_QA_SECURITY_REPORT.md`, which is authoritative for finding
-status and the release gate.
+QA phase 3 re-verified fix round 1: 34 fixed, 3 partly fixed (leftovers refiled), and filed 14 new findings QA-39…QA-52
+(3 medium: QA-41 redaction gaps, QA-47 `;jsessionid` path parameters, QA-52 rules hash cache trusting size and mtime;
+11 low). The lead filed QA-53 (medium): redaction was quadratic on long crafted strings (23 s at 32k characters; a sample
+controls its own command line). Fix round 2:
+
+| Session | Findings fixed |
+|---|---|
+| Agent 1 foundation | QA-40 over-redaction, QA-41 redaction gaps (attached `curl -u`, camelCase names, Windows plaintext password forms), QA-42 IP before a full stop, QA-43 pruning never deletes the new backup, QA-53 linear-time redaction |
+| Agents 2 + 3 AI and intel | QA-44 model-id anchors, QA-45 discovery cancel, QA-46 U+2028/2029 stripped; QA-47 path parameters dropped, QA-48 token-based secret-name matching, QA-49 sanitizer keeps non-tag text |
+| Agents 5 + 9 + 8 | QA-51 redaction placeholders allowed in proposals, QA-52 hash cache keyed on file id + NTFS change time with 300 s expiry; QA-50 multi-label public-suffix wildcards rejected; QA-39 bidi controls marked in the Static tab input |
+
+`SENTINEL_QA_SECURITY_REPORT.md` (Agent 10) is authoritative for finding status and the release gate.
 
 ## 6. Setup and migration
 
@@ -152,11 +166,15 @@ status and the release gate.
   another process blocks the job (`artifact_in_use`). The worker runs as the same user (no low-integrity token).
   Optional tool identity is checked by file name, then pinned by hash.
 - Rule exceptions cover file-identity rules only; four high-severity rules can't be excepted (use a legacy exclusion
-  deliberately). Markup characters (`<`, `>`) are refused in proposal text, so a rationale like "size > 1 MB" is rejected.
-  Exceptions for files over 4 MiB, or beyond 32 new files per pass, take effect one or more live iterations later.
+  deliberately). Markup characters (`<`, `>`) are refused in proposal text (except Sentinel's own redaction placeholders),
+  so a rationale like "size > 1 MB" is rejected. Exceptions for files over 4 MiB, or beyond 32 new files per pass, take
+  effect one or more live iterations later. The hash cache trusts size, mtime, file id and NTFS change time for up to
+  300 s; a writer able to reset the change time stays excepted until the next re-hash. On FAT/exFAT files are re-hashed
+  every time.
 - History records hashes only when a scan or artifact registration measured them; processes between snapshots are not
-  inferred.
-- Redaction is deliberately broad and can over-redact harmless values (e.g. a `--author` flag value, `token_count`).
+  inferred. Watchlist wildcard checks use a small built-in public-suffix list, not the full list.
+- Redaction is deliberately broad and can over-redact harmless values (e.g. `-HotKey F12`, `pageToken=`), and it is
+  pattern-based, so unusual secret formats can still pass; the cloud transfer preview shows exactly what would leave.
 - Some UI history screens learn the required approval by calling the action without an approval and expecting the
   server's refusal; this depends on those endpoints continuing to refuse before doing anything.
 - Pre-existing, unchanged: legacy Host check ignores the port; legacy `GET /api/hash?path=` hashes any readable path for a
