@@ -42,7 +42,7 @@ PACKAGE_RANGES = {
     "sentinel.sandbox": (600, 699), "sentinel.history": (700, 799),
 }
 # Feature packages composed in production, in merge order. The lead appends entries as packages are integrated.
-DEFAULT_PACKAGES = ("sentinel.staticanalysis", "sentinel.intel", "sentinel.ai", "sentinel.rules")
+DEFAULT_PACKAGES = ("sentinel.staticanalysis", "sentinel.intel", "sentinel.ai", "sentinel.rules", "sentinel.sandbox")
 
 
 def default_config(*, port, token, results_dir=None, **overrides):
@@ -79,6 +79,13 @@ class App:
         return self.api.handle(handler)
 
     def close(self, timeout=5.0):
+        for name, svc in list(self.ctx.services.items()):  # package-owned threads (e.g. sandbox timeout watchdog)
+            close = getattr(svc, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    log.warning("service %s failed to close", name)
         self.ctx.jobs.shutdown(timeout)
         self.ctx.db.close_all()
 
