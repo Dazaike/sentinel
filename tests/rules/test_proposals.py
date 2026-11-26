@@ -372,6 +372,20 @@ class LifecycleTests(RulesApiBase):
         stored = self.c.get(f"/rule-proposals/{p['id']}").body.decode("utf-8")
         self.assertNotIn("hunter2-secret", stored)
 
+    def test_redaction_placeholders_accepted_in_rationale_markup_still_refused(self):
+        """QA-51: Sentinel's own placeholders (a model quoting its redacted context) pass; anything else with <> fails."""
+        for text in (r"Lives in C:\Users\<user>\AppData\x.exe on <computer>; talks to <private-ip> only.",
+                     "Token was <redacted>; mail <email>, account <sid>."):
+            with self.subTest(text=text):
+                p = self.propose(self.proposal(rationale=text), source={"kind": "model"})
+                self.assertEqual(p["proposal"]["rationale"], text)
+                self.assertEqual(self.c.post(f"/rule-proposals/{p['id']}/reject", {"reason": text}).status, 200)
+        for text in ("<<user>b>bold</b>", "<<redacted>img src=x onerror=alert(1)>", "<USER>", "< user>", "<user >",
+                     "<user><script>", "<private-ip", "<redacted>>"):
+            with self.subTest(text=text):
+                r = self.propose(self.proposal(rationale=text), source={"kind": "model"}, expect=422)
+                self.assertIn("executable_content", {e["code"] for e in r["error"]["details"]["errors"]})
+
     def test_evidence_refs_must_belong_to_the_investigation(self):
         inv1 = self.c.post("/investigations", {"target": {"type": "process", "pid": 100}}).json()
         inv2 = self.c.post("/investigations", {"target": {"type": "process", "pid": 200}}).json()

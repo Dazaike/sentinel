@@ -12,6 +12,7 @@ import re
 
 from sentinel.foundation.artifacts import check_path
 from sentinel.foundation.errors import ApiError
+from sentinel.foundation.redaction import PH
 from sentinel.foundation.util import canonical_json
 
 from .catalog import MODULE_FAMILY, SEV
@@ -30,7 +31,11 @@ BROAD_KEYS = {"directory", "dir", "folder", "name", "filename", "file_name", "pu
               "process", "process_name", "extension", "prefix", "suffix", "contains", "startswith", "endswith", "any",
               "all", "everything", "module", "modules", "scanner", "scope", "host", "domain", "ip", "port"}
 WILDCARD_KEYS = {"glob", "pattern", "regex", "regexp", "wildcard", "like", "match_any"}
-# Markup is rejected outright (QA-25): any ``<``/``>``, event-handler attributes, href= and script URLs.
+# Markup is rejected outright (QA-25): any ``<``/``>``, event-handler attributes, href= and script URLs. The only
+# exception is Sentinel's own redaction placeholders (QA-51: ``<user>``, ``<private-ip>``, ``<redacted>``, ...: exact,
+# case-sensitive tokens from foundation/redaction.py PH), which a model proposal may quote from its redacted context.
+# They are replaced by a space before the scan, so they can never join surrounding text into markup.
+PLACEHOLDER_RE = re.compile("|".join(re.escape(t) for t in sorted(set(PH.values()))))
 EXEC_RE = re.compile(r"(?i)[<>]|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|\bon[a-z]+\s*=|\bhref\s*=|"
                      r"__import__|\beval\s*\(|\bexec\s*\(|\bos\.system|\bsubprocess\.|\bpopen\s*\(|"
                      r"\b(powershell|pwsh)(\.exe)?\s+-|\bcmd(\.exe)?\s+/[ck]\b|\bInvoke-Expression\b|\biex\s*[\(\$]|"
@@ -85,7 +90,7 @@ def _scan_keys(obj, path, errors):
 
 def free_text_error(s):
     """``(code, message)`` when a free-text value carries script, markup, command or control content, else None."""
-    if EXEC_RE.search(s):
+    if EXEC_RE.search(PLACEHOLDER_RE.sub(" ", s)):
         return "executable_content", "value contains script, markup or command content"
     if CTRL_RE.search(s):
         return "invalid_characters", "value contains control or bidirectional-override characters"
