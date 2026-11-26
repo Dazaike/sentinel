@@ -338,12 +338,15 @@ class WorkerIsolationTests(unittest.TestCase):
         self.assertIsNotNone(res.returncode)  # process was killed and reaped
         self.assertLess(time.monotonic() - t, 10)
 
-    def test_ok_worker_timeout_on_amplified_input_is_typed(self):
-        """Real worker on the 4 MiB overlapping-sections file (~7.7 s in-process) with a 1 s limit: killed and typed."""
+    def test_ok_worker_timeout_on_large_valid_input_is_typed(self):
+        """Real worker on a valid 32 MiB PE (seed PE + 32 MiB pseudo-random overlay; about 2.0 s end to end on this
+        machine, measured with a 60 s limit) with a 0.25 s limit: killed and typed ``worker_timeout``. Independent of
+        the QA-31 amplification, which the fix removed."""
+        rng = random.Random(7)
+        data = seed_a() + bytes(rng.getrandbits(8) for _ in range(1 << 20)) * 32
         t = time.monotonic()
         with self.assertRaises(WorkerError) as cm:
-            run_worker(overlapped_sections(4 * 1024 * 1024), min_string_len=5, max_strings=20000, timeout_s=1,
-                       memory_mb=1024)
+            run_worker(data, min_string_len=5, max_strings=20000, timeout_s=0.25, memory_mb=1024)
         self.assertEqual(cm.exception.code, "worker_timeout")
         self.assertLess(time.monotonic() - t, 15)
 

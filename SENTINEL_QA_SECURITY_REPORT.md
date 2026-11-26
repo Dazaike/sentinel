@@ -1,6 +1,6 @@
 # Sentinel upgrade: independent QA and security report (Agent 10)
 
-Status: **Phase 1 (backend and server.py integration) is complete. Phase 2 (UI audit) is pending**: it waits for the lead to merge frontend pass 2 and authorize `git merge main`.
+Status: **Phase 1 (backend and server.py integration) and phase 2 (UI audit of frontend pass 2) are complete.** Fix-round re-verification (phase 3) is pending: phase 1 and phase 2 results below are as first measured and do not yet reflect the fix branches.
 
 Every result below comes from a command run in this worktree. Anything inferred without a run is marked **[INFERENCE]**. Nothing here certifies sandbox isolation.
 
@@ -11,7 +11,8 @@ Every result below comes from a command run in this worktree. Anything inferred 
   - The `/api/v1` foundation: HTTP, approvals, jobs, DB, outbound, credentials, redaction.
   - Every feature package: `ai`, `intel`, `staticanalysis`, `rules`, `deep`, `sandbox`, `history`.
   - Legacy compatibility, migrations, restart, concurrency, and monitoring latency.
-- **Out of scope until phase 2:** `ui/**` (tsc, oxlint, vite build, bun test, static UI review).
+- **In scope (phase 2):** `ui/**` after frontend pass 2 (merged via `main` `78655d9`): `tsc -b`, `oxlint`, `vite build` (with a grep of the bundle for fixture code), `bun test`, a static review of `ui/src/**`, new adversarial render tests and source guards in `ui/src/qa/qa_ui.test.tsx`, and how `server.py` serves the UI page (`tests/qa/test_qa_ui_serving.py`).
+- **Not done in phase 2:** no browser was driven (browser automation is not allowed here). Every interactive behaviour (clicks, focus order, dialogs, resizing, mobile layout) is **not tested (requires manual verification)**; rendering was checked with `react-dom/server` static markup only.
 - **Method:**
   - Contract documents (pack `01_SHARED_CONTRACT.md`, `docs/integration/LEDGER.md`, `docs/api/*.md`, `docs/handoffs/*.md`) were read for the claims.
   - The claims were then checked against the code with new adversarial tests in `tests/qa/`.
@@ -36,6 +37,8 @@ Every result below comes from a command run in this worktree. Anything inferred 
 | Sandbox backends (Windows Sandbox / Hyper-V) | not verified; only the production probe (read-only) and the mock backend were exercised |
 | PowerShell Authenticode | exercised only by the existing suite on a generated unsigned fixture (`test_real_powershell_on_unsigned_fixture`); never on a sample |
 | DPAPI | real round-trip only in the existing suite (`tests/foundation/test_redaction_credentials.py`, passes); QA tests use a fake protector and the "unavailable" path |
+| Bun / TypeScript / oxlint / Vite / React (phase 2) | bun 1.4.4, tsc 7.0.2, oxlint 1.95.0, vite 8.3.8, react 19.3.1; `ui/node_modules` is the shared install (nothing installed) |
+| Phase 2 base | `agent/10-qa` after `git merge --no-edit main` at `78655d9` (frontend pass 2) |
 
 ## 3. Commands and results
 
@@ -88,6 +91,24 @@ Performance numbers printed by this run:
 | Longest SQLite write transaction, static basic job, 1000 strings, plus 1 CPU-bound job | 7.36 s | `test_finding_static_store_holds_db_write_lock_under_gil_contention` |
 | Same, 20000 strings (the default `static.strings_max`), plus 1 CPU-bound job | 150.83 s (0.06 s with no CPU-bound job) | C11 |
 | PE parser, 16 MiB file with 96 overlapping sections | 29.3 s, against 0.9 s with one section (measured by the static/deep sub-auditor) | `test_finding_overlapping_sections_amplify_parser_work` (asserts the work ratio, 97×) |
+
+### 3.3 Phase 2 (UI) commands and results
+
+Run with cwd `C:/Users/user/sentinel-wt/a10/ui` (U8 and U9 from the worktree root). The build output went to a temp directory outside the repo.
+
+| # | Command | Result |
+|---|---|---|
+| U1 | `./node_modules/.bin/tsc.exe -b` (before and after adding the QA test) | no output, exit 0 |
+| U2 | `./node_modules/.bin/oxlint.exe` | exit 0, **10 warnings, 0 errors**, all in pre-existing files (`components/ui/button.tsx`, `badge.tsx`, `views/Overview.tsx`, `components/exclusions.tsx` ×3, `components/confirm.tsx`, `App.tsx` ×3); the same count as Agent 8's baseline. `oxlint src/qa`: no warnings |
+| U3 | `./node_modules/.bin/vite.exe build --outDir C:/Users/user/AppData/Local/Temp/a10-build --emptyOutDir` | built in 443 ms, 6264 modules, 23 JS chunks; main chunk `index-*.js` 387.45 kB (gzip 120.41 kB), no chunk over 500 kB |
+| U4 | `rg -c -F` over the build output for `__fixtures__`, `contract2`, `contract`, `docs-examples`, `fixture` (case-insensitive), `synthetic`, `req_fixture`, `installFixtureTransport`, `sbx_status`, `hist_timeline`, `sbxmock`, `deep_functions`, `evil.example`, `localStorage`, `sessionStorage`, `srcdoc`, `document.write`, `window.open` | **0** for every one. `dangerouslySetInnerHTML`/`innerHTML`/`javascript:` matches (14/5/3) are all inside React DOM itself and Radix Select's static `<style>` block, not app code. `captured` = 1, the timeline wording "collected (when Sentinel captured it)" |
+| U5 | `bun test` (before the QA file) | `280 pass, 0 fail`, 797 expect() calls, 8 files |
+| U6 | `bun test src/qa` | `16 pass, 1 fail`: the failure is `test_finding_bidi_controls_rendered_raw_in_untrusted_text` (QA-37) |
+| U7 | `bun test` (with the QA file) | `296 pass, 1 fail`, 9 files; the only failure is QA-37's finding test |
+| U8 | `python -m unittest tests.qa.test_qa_ui_serving -v` | `Ran 3 tests` / `FAILED (failures=1)`: `test_finding_dashboard_page_can_be_framed_and_has_no_csp` (QA-38) |
+| U9 | `python -m unittest tests.qa.test_qa_static_deep.WorkerIsolationTests.test_ok_worker_timeout_on_large_valid_input_is_typed -v` | `Ran 1 test in 0.359s` / `OK` |
+
+U9 is a maintenance change to a phase 1 test, made on the lead's request: the QA-31 fix makes parsing of the overlapping-sections file fast, so the old `test_ok_worker_timeout_on_amplified_input_is_typed` could no longer force a timeout. Its replacement uses a valid 32 MiB PE (seed PE plus a 32 MiB pseudo-random overlay; 2.0 s end to end on this machine with a 60 s limit, measured twice) with a 0.25 s limit, and still asserts the typed `worker_timeout`.
 
 ## 4. Coverage matrix
 
@@ -158,7 +179,26 @@ The Tests column lists `tests/qa` files; "existing" means the package's own suit
 | Replay never executes; originals preserved; AI replay needs approval | **pass** | `test_ok_rules_replay_executes_nothing_with_hostile_records`, `test_ok_ai_replay_cloud_requires_approval_and_preserves_original` |
 | Recorder non-blocking (stuck worker, full queue, locked DB) | **pass** | `test_ok_hooks_never_block_with_stuck_worker_and_full_queue`, `test_ok_hooks_never_block_with_locked_database` |
 | Watchlist and FP-journal validation; storage cleanup scope | **pass**, except QA-30 | `test_qa_history.*` |
-| **Frontend (phase 2)** | **pending** | |
+| **Frontend (phase 2)** — static review plus `bun test` (`ui/src/qa/qa_ui.test.tsx` unless named otherwise); nothing below was exercised in a browser | | |
+| Type check, lint, build, existing UI tests | **pass** | U1–U5 |
+| Fixtures only in dev/test paths; none in the production bundle | **pass** | U4; `test_ok_fixtures_only_reach_the_dev_build_behind_import_meta_env_DEV` (the only product import of `__fixtures__` is `App.tsx:30`, behind `import.meta.env.DEV && ?fixtures`) |
+| Raw HTML sinks (`dangerouslySetInnerHTML`, `innerHTML`, `srcdoc`, iframe, `document.write`, `DOMParser`, `eval`); no markdown or HTML renderer dependency | **pass** | `test_ok_no_raw_html_sinks_in_product_code`, `test_ok_no_markdown_or_html_renderer_dependency` |
+| QA-05 / QA-27 sinks: intel source excerpt, titles, summaries, evidence citations render as escaped text; markdown link/image syntax stays inert text | **pass** (UI side; the backend findings stay open) | `test_ok_no_active_non_provider_links_in_rendered_evidence_with_adversarial_data` (every free-text field of the captured evidence set to `<script>`, `<img onerror>`, markdown links/images, a raw `<a>`, and every URL field to `javascript:`); `ResearchTab.tsx:62` renders `s.excerpt` as a React text child (reviewed; the component needs a live query, so it is not rendered in the test) |
+| Pass 2 views (sandbox status/backends/report, export preview, pseudocode, comparison, timeline, history, graph, replay, baseline comparison, storage, FP reviews) plus static overview, verdict, chat, intel preview and transfer preview with hostile data | **pass** | `test_ok_hostile_markup_is_inert_text_in_every_pass2_view` (no script, img, iframe, object, event-handler or `src` attribute, no anchor at all) |
+| Bidi control characters (U+202E etc.) in untrusted text | **fail** (QA-37) | `test_finding_bidi_controls_rendered_raw_in_untrusted_text` |
+| Links: only `providerSourceHref`-approved provider pages are active, with `rel="noreferrer noopener"`; no `window.open`/`location` navigation | **pass** | `test_ok_every_investigation_link_goes_through_providerSourceHref_with_noopener_noreferrer`, `test_ok_provider_link_policy_accepts_only_exact_https_provider_hosts` (14 lookalike/scheme/credential/port/IP cases refused); legacy Inspector links: `test_ok_legacy_external_links_only_reach_fixed_reputation_sites` |
+| Token: never in a URL, never in browser storage or logs; SSE and polling send `X-Token` | **pass** | `test_ok_token_never_stored_or_logged_in_the_browser`, `test_ok_job_stream_and_polling_send_the_token_only_as_a_header` (SSE, reconnect, 429 fallback to polling, final GET), `test_ok_client_refuses_any_url_carrying_the_token`; existing `client.test.ts`, `jobs.test.ts` |
+| Approval boundary: approvals only from an explicit confirm handler, with the server's `approval_request`/binder input; never on drawer open, effects, model responses or polling | **pass** | `test_ok_user_confirmations_are_created_only_by_the_approval_dialog_confirm_handler` (`userConfirmed()` is called only at `ApprovalDialog.tsx:52`; every `issueApproval` call passes that dialog's confirmation); review of every `useEffect` (none issues a write); existing `approvals.test.ts`, `pass2.test.tsx`. Flows reviewed: cloud AI (`RunFlow.tsx:138-142`), intel (`ResearchTab.tsx:260-278`), rules accept/rollback, baselines, raw export, storage cleanup (`ServerApproval.tsx`), sandbox cleanup/start (`session.tsx:307-345`). See the note on the 403 probe pattern |
+| Clickjacking of those confirm handlers (framing of the UI page) | **fail** (QA-38) | `tests/qa/test_qa_ui_serving.py::test_finding_dashboard_page_can_be_framed_and_has_no_csp` |
+| UI page: foreign Host refused, not cached; `/assets/` traversal refused | **pass** | `test_ok_page_is_html_uncached_and_refused_for_foreign_hosts`, `test_ok_assets_route_refuses_traversal` |
+| Sandbox: Start disabled while execution is unavailable, with a visible reason; no containment claim | **pass** | `test_ok_sandbox_start_stays_disabled_with_the_server_reason_whatever_else_claims_readiness` (backend "verified", session ready, `containment_verified: true`, empty server reason); existing `pass2.test.tsx` sandbox tests |
+| Export: Blob download only, `application/octet-stream`, plain file name; exported HTML never rendered | **pass** | `test_ok_hostile_export_is_saved_as_octet_stream_blob_with_a_plain_name` (traversal + RLO name → `[A-Za-z0-9._-]+.html`); existing `pass2.test.tsx` export tests; no iframe/`srcdoc` anywhere (above) |
+| QA-24 / D9: the stored model list is a GET with no discovery; discovery is a POST from a click only | **pass** | `test_ok_model_discovery_is_a_click_only_post_and_the_stored_list_is_a_get` (`SettingsView.tsx:302` is the only caller) |
+| Invalid or stale responses | **pass** | validator errors become `invalid_response` with the JSON path (existing `client.test.ts`, `contract.test.ts`); `useV1Query` aborts and ignores answers for an old key (`useV1.ts:16-46`); the drawer remounts per investigation (`InvestigationsView.tsx:140` `key={selected}`) |
+| Large lists paginated or bounded | **pass** (review) | investigations, audit, imports, strings, capabilities, functions (50/page), sandbox sessions (25/page), events (cursor, 50), timeline, baselines, watch hits, stored models (50/page); evidence cards 50 at a time; graph by node limit; Behavior reads the newest 200 sessions and says so |
+| No fabricated scores or progress | **pass** (review) | percentages only from server fractions (`ProgressBar` shows "not measurable" for null; comparison metrics with explicit denominators; detector coverage ratio); AI verdict has no score (existing `render.test.tsx`) |
+| Accessibility basics: labels on inputs and icon buttons, keyboard-resizable drawer, dialogs | **pass** (static review); **not tested** interactively | every icon-only button has `aria-label` (copy, reload); every select/input has `aria-label`, `Field` (`htmlFor`) or a wrapping `<label>`; drawer edge is `role="separator"` with `aria-valuenow/min/max`, `tabIndex=0`, ←/→/Home/End (`layout.tsx:49-87`); Radix dialogs. Focus order, focus return and screen-reader output need manual verification |
+| Desktop/mobile layout, real interaction timing | **not tested** (requires manual verification) | |
 
 ## 5. Findings
 
@@ -172,7 +212,7 @@ Owners follow LEDGER §2: foundation = Agent 1, ai = 2, intel = 3, staticanalysi
 
 All findings are **open**.
 
-**There are no critical or high findings in phase 1.** In particular, no approval bypass, no sample execution, no argument injection, no host execution fallback, and no way to mark sandbox containment as verified was found.
+**There are no critical or high findings in phase 1 or phase 2.** In particular, no approval bypass, no sample execution, no argument injection, no host execution fallback, no way to mark sandbox containment as verified, no raw-HTML sink and no active link to a non-provider URL in the UI was found.
 
 ### Summary table
 
@@ -187,6 +227,7 @@ All findings are **open**.
 | QA-31 | medium | Overlapping PE sections amplify parser work about 97× (analysis evasion by timeout) | 4 | `test_qa_static_deep…test_finding_overlapping_sections_amplify_parser_work` |
 | QA-32 | medium | Optional static tools read the live path; swap-and-restore during the run goes undetected | 4 | `test_qa_static_deep…test_finding_static_tools_read_mutable_registered_path` |
 | QA-33 | medium | Authenticode check reads the live path; signature of swapped bytes stored against the registered hash | 4 | `test_qa_static_deep…test_finding_signature_observed_on_mutable_registered_path` |
+| QA-38 | medium | The UI page that carries the session token has no CSP and no anti-framing header (clickjacking of approval dialogs) | Lead (+8) | `test_qa_ui_serving.DashboardPageTests.test_finding_dashboard_page_can_be_framed_and_has_no_csp` |
 | QA-08 | low | Rules hooks call `mark_hook`/`has_active` outside try/except; an engine fault drops a whole live iteration | 5 | `test_qa_legacy.HookIdentityTests.test_finding_rules_hook_errors_break_live_publication`, `test_qa_rules.HookIdentityQa.test_finding_engine_state_errors_escape_hooks` |
 | QA-09 | low | A path-less exception makes `live_loop` hash every matching executable synchronously | 5 | `test_qa_legacy.MonitoringCostTests.test_finding_rules_hook_hashes_files_synchronously_on_live_loop` |
 | QA-10 | low | `App.close()` closes the history recorder's in-use connection: native crash | 9 + 1 | `test_qa_legacy.CloseRaceTests.test_finding_app_close_while_history_recorder_writes_crashes_process` |
@@ -212,6 +253,7 @@ All findings are **open**.
 | QA-30 | low | Watchlist host wildcard accepts `*.com` | 9 | `test_qa_history…test_finding_watchlist_host_accepts_tld_wide_wildcard` |
 | QA-34 | low | Deep function data for a changed artifact served with no marker | 6 | `test_qa_static_deep…test_finding_deep_functions_of_changed_artifact_served_unmarked` |
 | QA-35 | low | Static strings, imports and capabilities for a changed artifact served with no marker | 4 | `test_qa_static_deep…test_finding_static_sub_resources_of_changed_artifact_served_unmarked` |
+| QA-37 | low | Bidi control characters in untrusted text are rendered raw in the UI (file-name/extension spoofing) | 8 | `ui/src/qa/qa_ui.test.tsx` → `test_finding_bidi_controls_rendered_raw_in_untrusted_text` |
 
 IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
 
@@ -296,6 +338,18 @@ IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
   - Needs a concurrent writer, for example the sample itself running on the host.
 - **Fix:** run the tools on a verified private copy, as the Ghidra adapter already does (`test_ok_ghidra_reads_verified_copy_under_swap_and_restore` passes). Or hold a handle that denies write and delete sharing for the whole step. Document the window in `docs/api/static.md` §5.
 
+**QA-38: The UI page has no Content-Security-Policy and can be framed**
+- **Owner:** Lead (`server.py`). Agent 8 checks the production build against the policy.
+- **Files:** `server.py:731-740` (`GET /` sends `ui/dist/index.html` with the token substituted for `__TOKEN__`) through `server.py:717-726` (`_send`: only `Content-Type` and `Cache-Control`). Pre-existing in the baseline `884bc95` (no CSP or `X-Frame-Options` there either), but the page now renders far more attacker-influenced text and hosts the approval dialogs.
+- **Repro:** `test_finding_dashboard_page_can_be_framed_and_has_no_csp` (real `server.py` via `LegacyServer`).
+- **Expected:** the page refuses framing (`frame-ancestors 'none'`, plus `X-Frame-Options: DENY` for older engines) and carries a CSP that forbids inline or remote script and plugins.
+- **Actual:** neither header. Response headers: `Content-Type`, `Cache-Control: no-store`, `Content-Length`, `Server`, `Date`.
+- **Impact:**
+  - The approval boundary relies on genuine clicks (`ApprovalDialog` → `userConfirmed()`). A web page the user visits can load `http://127.0.0.1:8765/` in an invisible frame (the Host check passes, because the frame's Host is `127.0.0.1`) and overlay decoys over "Estimate", "Review and send…", the acknowledgement checkbox and "Approve and send". This needs several aligned clicks, so it is a defence-in-depth gap, not a bypass.
+  - No second line of defence if a future change introduces an HTML sink for untrusted text (none exists today; see §4).
+  - **[INFERENCE, not tested]** Chromium's Private Network Access may restrict public-to-loopback frames in some versions; that is browser-dependent and not a control Sentinel owns.
+- **Fix:** on the HTML responses of `/` send `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` and `X-Frame-Options: DENY`. `'unsafe-inline'` for styles is needed for Radix Select's injected `<style>`. The built `index.html` has no inline script (checked in U3's output); the legacy single-file fallback `index.html` has an inline `<script>`, so it needs its own policy (hash or `'unsafe-inline'`), still with `frame-ancestors 'none'`.
+
 ### Low findings
 
 | ID | Files | Expected → actual | Suggested fix |
@@ -325,6 +379,7 @@ IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
 | QA-30 | `sentinel/history/service.py:25`, `57-58` | `*.com` rejected → 201 (watchlists only notify; no trust effect) | Require at least two labels after `*.` |
 | QA-34 | `sentinel/deep/decompile.py:361`, `:384`; `deep/__init__.py:125` | Functions of a changed artifact are flagged (`artifact_status`, limitation) or 409 → 200 `completed`, unmarked | Add `artifact_status` and the limitation, as `GET /decompilations/:id` does |
 | QA-35 | `sentinel/staticanalysis/service.py:387`, `:407`, `:418` | Same, for strings, imports and capabilities → unmarked | Same |
+| QA-37 | `ui/src/features/shared/kit.tsx:100-107` (`CopyValue`), `:154-168` (`JsonText`; `JSON.stringify` keeps U+202E), `:185-200` (`UntrustedText`); every other plain-text render of names, paths, command lines, strings, intel text (e.g. `EvidenceTab.tsx`, `TimelineTab.tsx`) | U+202A–202E, U+2066–2069, U+200E/200F, U+061C from samples are made visible (or stripped) before display → rendered raw, so `invoice‮fdp.exe` displays as `invoiceexe.pdf` in evidence, timeline, strings and JSON views. Same class as QA-28/QA-29 (backend) | One shared display helper that replaces those code points with a visible marker (e.g. `⟨U+202E⟩`), used by `CopyValue`, `UntrustedText`, `JsonText` and the plain-text cells; copy buttons may keep the raw value |
 
 ### Notes, not filed as findings
 
@@ -335,10 +390,15 @@ IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
 - **High-severity legacy rules accept exceptions.** `proc.signature_tampered`, `proc.system_name_path`, `proc.explorer_path` and `vt.detected` can all be excepted; each exception is scoped to one SHA-256 and needs approval. Policy question for the Lead and Agent 5.
 - **The approval-issue guard is duck-typed** (any object with `route_name == "approvals.create"`). In-process code could also write the DB directly, so this was not filed.
 - **Pre-existing, unchanged behaviour (not introduced by the upgrade):** the legacy `_ok_origin` checks the Host name but not the port, and legacy `GET /api/hash?path=` hashes any readable path for a token holder.
+- **Phase 2: the UI asks for history approvals by probing the privileged endpoint.** `requestBaselineApproval`, `requestRawExportApproval` and `requestCleanupApproval` (`ui/src/lib/v1/approvals.ts:202-236`) POST the privileged route without `approval_id` and expect 403 `approval_required`. This is safe only because the server always refuses there; verified in the code (`history/baselines.py:184-188`, `history/export.py:121-124`, `history/service.py:292-297`) and in phase 1's approval tests. If a server change ever let such a call through, the action would run before the user confirms (the UI would then show "The server did not ask for an approval"). A read-only "prepare approval" route would remove the dependency. Agent 8 and the Lead; Agent 8 already noted the audit-log noise.
+- **Phase 2: a failed action after a successful approval leaves that approval active until it expires.** For example, `issueApproval` succeeds and the export or cleanup call then fails; a retry issues a new one. Approvals are single-use and short-lived, so this is hygiene only.
+- **Phase 2: model discovery and the provider Test button contact the provider with its stored key without a confirmation dialog.** This matches decision D9 (user action, outbound toggle and key required, no evidence sent, audited).
+- **Phase 2: legacy Inspector links** (`ui/src/components/Inspector.tsx:53`, `:109`, `:347-348`) open VirusTotal and AbuseIPDB pages for a hash or remote IP with `rel="noreferrer"` (which implies `noopener`). They predate the upgrade and do not go through `providerSourceHref`; the hosts are fixed and values are encoded or hex hashes.
+- **Phase 2: the raw-export confirm handler re-reads the format radio** (`replay.tsx:250-251`) instead of the approved `req.params.format`. The modal dialog blocks a change, and the server rejects a mismatch, so this is not filed.
 
-## 6. Release gate (phase 1; the UI gate is pending phase 2)
+## 6. Release gate (phases 1 and 2, before the fix round)
 
-**Rule:** an open critical or high finding blocks the affected feature. Phase 1 has **none**, so no feature is blocked on that basis. The gate below also applies the contract's execution rule.
+**Rule:** an open critical or high finding blocks the affected feature. Phases 1 and 2 have **none**, so no feature is blocked on that basis. The gate below also applies the contract's execution rule.
 
 | Feature | Gate | Conditions |
 |---|---|---|
@@ -353,17 +413,13 @@ IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
 | Sandbox: status, backends, preflight, reports | **Ship (read-only)** | |
 | Sandbox: execution (`sandbox.start`) | **MUST stay disabled** | Containment was not independently verified for any backend in this environment, and must never be certified from config or a UI label. Verified: it cannot be enabled via API, settings, env or DB. |
 | History, timeline, baselines, exports, replay | **Ship** | QA-10, QA-18, QA-28, QA-30 are low. |
-| Frontend (`ui/`) | **Pending phase 2** | |
+| Frontend (`ui/`) | **Ship** | Builds, type-checks, lints (baseline warnings only) and passes its tests; fixtures absent from the bundle; no HTML sink, no non-provider link, token header-only, approvals only from confirm handlers, sandbox Start disabled with the reason, exports Blob-only, D9 respected. Fix QA-38 (Lead: CSP and anti-framing on the page) before relying on cloud AI or intel approvals in daily use; QA-37 is low. Interactive behaviour, focus management and mobile layout are **not tested** and need a manual pass by the user. |
 
-## 7. Phase 2 (UI audit): pending
+## 7. Phase 2 (UI audit): done
 
-Not started. This waits for the lead's message that frontend pass 2 is merged and that `git merge main` is authorized. Planned work:
-- Run `tsc -b`, `oxlint`, `vite build` and `bun test` in `ui/`.
-- Static review for:
-  - raw HTML or `dangerouslySetInnerHTML`; active links to untrusted URLs (including QA-05 and QA-27 sinks);
-  - token handling (no URL, no localStorage);
-  - the approval boundary (approvals only after explicit confirmation);
-  - sandbox start always disabled with a reason;
-  - fixtures kept out of the production bundle;
-  - accessibility basics and large-list handling.
-- Interactive behaviour will be marked "not tested (requires manual verification)", because browser automation is not allowed here.
+- Commands and results: §3.3. Coverage: the Frontend rows of §4. New findings: QA-37 (low, Agent 8) and QA-38 (medium, Lead).
+- New tests:
+  - `ui/src/qa/qa_ui.test.tsx` (bun test; 17 tests, 16 `test_ok_*`, 1 `test_finding_*`). It uses the captured responses (`contract2.ts`) and fixtures with the hostile payload prepended to every free-text field and every URL field set to `javascript:`, re-validated through the client validators, so the render tests follow future response shapes. The source guards read `ui/src` product files (tests, fixtures and test helpers excluded).
+  - `tests/qa/test_qa_ui_serving.py` (unittest; 2 `test_ok_*`, 1 `test_finding_*`).
+- Interactive behaviour is **not tested (requires manual verification)**, because browser automation is not allowed here: clicking through approval dialogs, keyboard resizing of the drawer, focus trapping and return, screen-reader names, mobile layout, the real download of an export, and the dev fixture mode.
+- Phase 3 (fix-round re-verification) waits for the lead's message with `main` carrying all fix branches.
