@@ -285,8 +285,11 @@ class Database:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         bdir = backup_dir or os.path.join(os.path.dirname(os.path.abspath(self.path)), "backups")
         dest = self.backup(os.path.join(bdir, f"sentinel-{stamp}-v{current}.db"))
-        old = sorted(n for n in os.listdir(bdir) if BACKUP_RE.match(n))  # the UTC stamp sorts chronologically
-        for name in old[:-keep] if keep > 0 else []:
+        # Keep the copy just written plus the newest keep-1 others (by the UTC stamp in the name): a later stamp on an
+        # older file (clock moved back, copied data folder) must never prune the backup for this upgrade.
+        new = os.path.basename(dest)
+        old = sorted(n for n in os.listdir(bdir) if BACKUP_RE.match(n) and n != new)
+        for name in old[:max(len(old) - keep + 1, 0)] if keep > 0 else []:
             try:
                 os.remove(os.path.join(bdir, name))
             except OSError:

@@ -80,6 +80,46 @@ class RedactionTests(unittest.TestCase):
     def test_private_ips_optional(self):
         self.assertEqual(Redactor(redact_private_ips=False).text("10.0.0.1")[0], "10.0.0.1")
 
+    def test_switches_and_urls_kept_after_value_less_flags(self):
+        """QA-40: a secret word must be a whole flag segment; the next -switch, /switch or URL port/path is evidence."""
+        for s in ("Start-Process cmd -PassThru -WindowStyle Hidden", "msiexec /i pkg.msi /passive /norestart",
+                  "beacon http://keycloak:8080/realms/x", "beacon http://authserver:9000/login", "tool --hotkey F12",
+                  "tool /keyword:invoice", "tool --authentication-method basic", "--key /path/key.pem",
+                  "the net user command lists accounts", "net user bob /domain", "net user bob *", "schtasks /rp * /tn t",
+                  "isTokenValid: true", "maxTokens: 100", "sqlcmd -S db -p"):
+            with self.subTest(s=s):
+                self.assertEqual(self.t(s), s)
+
+    def test_more_credential_forms(self):
+        """QA-41: attached curl -u, camelCase names, Windows plaintext password command lines."""
+        cases = {
+            "curl -ubob:pw1 -Ualice:pw2 x": "curl -u<redacted> -U<redacted> x",
+            "accessToken=abc1": "accessToken=<redacted>",
+            '{"refreshToken": "abc2"}': '{"refreshToken": <redacted>}',
+            "https://h.example/cb?sessionToken=abc3&x=1": "https://h.example/cb?sessionToken=<redacted>&x=1",
+            "Connect-AzAccount -AccessToken abc4 -AccountId x": "Connect-AzAccount -AccessToken <redacted> -AccountId x",
+            "$p = ConvertTo-SecureString \"pw5\" -AsPlainText -Force": "$p = ConvertTo-SecureString <redacted> -AsPlainText -Force",
+            "New-LocalUser x -Password (ConvertTo-SecureString 'pw6' -AsPlainText -Force)":
+                "New-LocalUser x -Password (ConvertTo-SecureString <redacted> -AsPlainText -Force)",
+            "ConvertTo-SecureString -AsPlainText -Force -String pw7": "ConvertTo-SecureString -AsPlainText -Force -String <redacted>",
+            "'pw8' | ConvertTo-SecureString -AsPlainText -Force": "<redacted> | ConvertTo-SecureString -AsPlainText -Force",
+            "net user bob pw9 /add": "net user bob <redacted> /add",
+            "net use Z: \\\\srv\\share pw10 /persistent:no": "net use Z: \\\\srv\\share <redacted> /persistent:no",
+            "schtasks /create /s h /u x /p pw11 /ru y /rp pw12 /tn t": "schtasks /create /s h /u x /p <redacted> /ru y /rp <redacted> /tn t",
+            "sqlcmd -S db -U sa -P pw13": "sqlcmd -S db -U sa -P <redacted>",
+            "mysql -u root -pA1 -pB2 db": "mysql -u root -p<redacted> -p<redacted> db",
+        }
+        for src, want in cases.items():
+            with self.subTest(src=src):
+                self.assertEqual(self.t(src), want)
+
+    def test_private_ip_before_sentence_period(self):
+        """QA-42: a sentence-ending "." after an address; an address followed by another octet is not one."""
+        for src, want in {"beacon to 192.168.1.10.": "beacon to <private-ip>.", "peer fd00::1. Next": "peer <private-ip>. Next",
+                          "at fe80::1%eth0.": "at <private-ip>.", "oid 10.0.0.1.5": "oid 10.0.0.1.5"}.items():
+            with self.subTest(src=src):
+                self.assertEqual(self.t(src), want)
+
 
 class CredentialTests(unittest.TestCase):
     SECRET = "fixture-secret-value-0123456789"

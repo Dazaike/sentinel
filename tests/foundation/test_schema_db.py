@@ -146,6 +146,21 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.db.migrate(m2, backup=False), [2])
         self.assertEqual(len(os.listdir(bdir)), 3)
 
+    def test_prune_never_deletes_the_new_backup(self):
+        """QA-43: existing backups stamped later than now (clock moved back) are pruned before the copy just written."""
+        m1 = [(1, "one", "CREATE TABLE t1(id);")]
+        m2 = [(2, "two", "CREATE TABLE t2(id);")]
+        bdir = os.path.join(self.dir, "backups")
+        self.db.migrate(m1, backup=False)
+        os.makedirs(bdir)
+        future = [f"sentinel-2099010{i}T000000Z-v1.db" for i in range(4)]
+        for n in future:
+            open(os.path.join(bdir, n), "wb").close()
+        p = self.db.backup_before_upgrade([m2], keep=3)
+        self.assertEqual(sorted(os.listdir(bdir)), sorted(future[-2:] + [os.path.basename(p)]))
+        p = self.db.backup_before_upgrade([m2], keep=1)
+        self.assertEqual(os.listdir(bdir), [os.path.basename(p)])
+
     def test_close_all_never_closes_a_connection_in_use(self):
         self.db.execute("CREATE TABLE t(x)")
         inside, release, errors = threading.Event(), threading.Event(), []
