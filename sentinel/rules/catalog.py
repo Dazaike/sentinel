@@ -26,7 +26,7 @@ import threading
 
 from sentinel.foundation.util import digest
 
-ADAPTER_VERSION = "sentinel.rules.adapter/1"
+ADAPTER_VERSION = "sentinel.rules.adapter/2"  # /2: high-severity identity rules are no longer exceptable
 SEV = {"high": 3, "med": 2, "low": 1, "info": 0}
 SEVERITIES = ("info", "low", "med", "high")
 
@@ -114,16 +114,24 @@ _CMD = ("Fires on the command line, not on the file: an exception for the interp
         "every obfuscated command it runs.")
 _MEM = ("Runtime memory tampering is not a property of the file on disk; a file-hash exception cannot express it safely.")
 _MISSING = "The entry points to a missing file, so there is no file identity to verify."
+_MASQUERADE = ("A system binary name outside its system location is the masquerading this rule exists to catch; no "
+               "legitimate file needs it, so a hash exception would only hide an impostor.")
+_TAMPERED = ("A HashMismatch, NotTrusted or Incompatible signature means the file is not what its signer shipped or "
+             "chains to an untrusted root; replace or re-sign the file instead of excepting its hash.")
+_VT = ("Three or more antivirus engines detect this exact file; a hash exception would silence a multi-engine malware "
+       "detection. If you knowingly keep the tool, use a legacy exclusion, which stays visible as an exclusion.")
 
 # Ordered: first match wins (severity + template). Keep in sync with server.py; tests/rules pin parity.
 FUNCTION_RULES = (
     RuleDef("proc.system_name_path", _P, "proc", "high", "System process name running from {path}",
-            "A Windows system process name runs from outside System32/SysWOW64/WinSxS.", "assess_proc"),
+            "A Windows system process name runs from outside System32/SysWOW64/WinSxS.", "assess_proc",
+            exceptable=False, reason=_MASQUERADE),
     RuleDef("proc.explorer_path", _P, "proc", "high", "explorer.exe running from {path}",
-            "explorer.exe runs from somewhere other than C:\\Windows\\explorer.exe.", "assess_proc"),
+            "explorer.exe runs from somewhere other than C:\\Windows\\explorer.exe.", "assess_proc",
+            exceptable=False, reason=_MASQUERADE),
     RuleDef("proc.signature_tampered", _P, "proc", "high", "Signature {status}",
             "Authenticode status HashMismatch, NotTrusted or Incompatible.", "assess_proc",
-            constraints={"status": ("HashMismatch", "NotTrusted", "Incompatible")}),
+            constraints={"status": ("HashMismatch", "NotTrusted", "Incompatible")}, exceptable=False, reason=_TAMPERED),
     RuleDef("proc.signature_other", _P, "proc", "low", "Signature {status}",
             "Authenticode status other than Valid, NotSigned or UnknownError (e.g. Revoked).", "assess_proc"),
     RuleDef("proc.unsigned", _P, "proc", "low", "Unsigned binary", "Process executable is not signed.", "assess_proc"),
@@ -148,7 +156,8 @@ FUNCTION_RULES = (
             "Public remote port outside the common-port list.", "assess_conn"),
     RuleDef("conn.plain_http", _C, "conn", "info", "Plain HTTP", "Public connection to port 80.", "assess_conn"),
     RuleDef("vt.detected", _T, "vt", "high", "VirusTotal {hits}/{total} engines detect this",
-            "Three or more VirusTotal engines detect the autostart image.", "judge_vt", module="autoruns"),
+            "Three or more VirusTotal engines detect the autostart image.", "judge_vt", module="autoruns",
+            exceptable=False, reason=_VT),
     RuleDef("vt.low_count", _T, "vt", "med", "VirusTotal {hits}/{total} (low count, often a false positive)",
             "One or two VirusTotal engines detect the autostart image.", "judge_vt", module="autoruns"),
     RuleDef("vt.unknown", _T, "vt", "low", "Hash unknown to VirusTotal", "VirusTotal has never seen the hash.",

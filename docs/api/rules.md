@@ -19,24 +19,34 @@ so an unchanged rule keeps its ID and a changed rule gets a new one.
 
 | Family | Source | Scope | IDs |
 |---|---|---|---|
-| `proc` | `assess_proc` | `live_process` | `proc.system_name_path`, `proc.explorer_path`, `proc.signature_tampered`, `proc.signature_other`, `proc.unsigned`, `proc.staging_folder`, `proc.encoded_command`*, `proc.script_launcher`*, `proc.unsigned_internet`, `proc.internet` |
+| `proc` | `assess_proc` | `live_process` | `proc.system_name_path`*, `proc.explorer_path`*, `proc.signature_tampered`*, `proc.signature_other`, `proc.unsigned`, `proc.staging_folder`, `proc.encoded_command`*, `proc.script_launcher`*, `proc.unsigned_internet`, `proc.internet` |
 | `conn` | `assess_conn` | `live_connection` | `conn.unsigned_listen_all`, `conn.unsigned_internet`, `conn.uncommon_port`, `conn.plain_http` |
-| `vt` | `judge_vt` | `module_table` (autoruns) | `vt.detected`, `vt.low_count`, `vt.unknown`, `vt.unsigned`, `vt.missing_file`* |
+| `vt` | `judge_vt` | `module_table` (autoruns) | `vt.detected`*, `vt.low_count`, `vt.unknown`, `vt.unsigned`, `vt.missing_file`* |
 | `sig` | `staging_grade` | `module_table` (sigcheck) | `sig.runtime_extracted`, `sig.staging_unsigned`, `sig.unsigned` |
 | `mem` | `hollows_table` | `module_table` (memory) | `mem.implanted_pe`*, `mem.hollowed_module`*, `mem.replaced_jit`, `mem.hook_trampolines`, `mem.jit_memory`, `mem.small_exec_pages`, `mem.shellcode`*, `mem.pe_header`*, `mem.hooks_only` |
 | `msert` | `run_module` | `module_text` (msert_quick/full) | `msert.detection`* |
 | `text` | `RULES` via `flag_text` | `module_text` (persistence, tasks, network, artifacts) | 45 IDs, one per `RULES` entry* |
 
-`*` = not exceptable (`exceptable: false` with `not_exceptable_reason`): text-module and msert findings have no file
-identity; command-line / launcher-name rules would turn a hash exception into a blanket allow of a system binary;
+`*` = not exceptable (`exceptable: false` with `not_exceptable_reason`; proposals get `rule_not_exceptable`, neither a
+`rule_exception` nor a `severity_adjustment` is accepted): text-module and msert findings have no file identity;
+command-line / launcher-name rules would turn a hash exception into a blanket allow of a system binary;
 memory-tampering rules describe runtime memory, not the file.
+
+High-severity identity rules are not exceptable either (decision, adapter `/2`, answering the QA report's policy note):
+`proc.system_name_path` and `proc.explorer_path` (a system binary name outside its system location is the masquerade
+the rule exists to catch; no legitimate file needs it), `proc.signature_tampered` (HashMismatch/NotTrusted/Incompatible:
+the file is not what its signer shipped; replace or re-sign it) and `vt.detected` (three or more AV engines detect the
+exact file; a knowingly kept tool can still get a legacy exclusion, which stays visible as an exclusion). The lower
+tiers (`proc.signature_other`, `vt.low_count`, ...) stay exceptable. Exceptions on these four rules accepted before
+adapter `/2` keep applying until they expire (≤ 90 days) or are rolled back; open previews go stale because the rule
+revision includes the adapter version, and accept re-checks `exceptable` (409 `unknown_rule`).
 
 Mapping a legacy flag: `RuleCatalog.map_flag(scope, flag, module=None)` with `scope` in `live_process`,
 `live_connection`, `module`; `flag` is `(sev, why)` / `[sev, why]` or a module flag dict `{sev, why, section, text}`.
 Text flags replay `flag_text`'s choice (first rule with the highest severity whose section and line regexes match the
 stored line) to tell apart rules that share a `why` (e.g. the two "Tampered signature" rules).
 
-**Rule revision** = `sha256(canonical JSON of {adapter: "sentinel.rules.adapter/1", source: digest(RULES list, SEV, sha256 of
+**Rule revision** = `sha256(canonical JSON of {adapter: "sentinel.rules.adapter/2", source: digest(RULES list, SEV, sha256 of
 each bridged legacy function's source), exceptions: [[id, rule_id, type, sha256, path, signer, new_severity, expires_at]
 for every active unexpired exception]})`. It changes when legacy rule code changes, and on every accept, rollback and expiry.
 
@@ -53,7 +63,7 @@ for every active unexpired exception]})`. It changes when legacy rule code chang
 | `GET /rule-proposals/:id` | | Proposal record |
 | `POST /rule-proposals/:id/preview` | `{}` | `{preview}` |
 | `POST /rule-proposals/:id/accept` | `{approval_id, preview_id}` | `{proposal, exception}` |
-| `POST /rule-proposals/:id/reject` | `{reason?}` (≤ 500 chars) | Proposal record |
+| `POST /rule-proposals/:id/reject` | `{reason?}` (≤ 500 chars; markup/script content → 422 `executable_content`, control characters → 422 `invalid_characters`; stored, journaled and served **redacted**) | Proposal record |
 | `GET /rule-exceptions?status=&rule_id=&limit=&offset=` | | list of Exception (`status` in `active, expired, rolled_back`) |
 | `GET /rule-exceptions/:id` | | Exception |
 
@@ -97,20 +107,23 @@ Validation (all → 422, nothing stored, audited as `rules.proposal.invalid` wit
 | `rule_not_exceptable` | rule marked not exceptable (message = reason) |
 | `unverified_identity` | no registered artifact re-hashing to the SHA-256 (and exact path), and no current item flagged by this rule whose file hashes to it now (and satisfies path/signer) |
 | `duplicate_exception` | an active exception for the same rule + hash exists |
-| `executable_content` | keys like `code/script/command/eval/lambda/...`, or values with script/markup/command content (`<script`, `javascript:`, `__import__`, `eval(`, `powershell -…`, `cmd /c`, `$(`, ...) |
+| `executable_content` | keys like `code/script/command/eval/lambda/...`, or values with script/markup/command content: any `<` or `>`, event-handler attributes (`on<name>=`), `href=`, `javascript:`/`vbscript:`/`data:text/html`, `__import__`, `eval(`, `powershell -…`, `cmd /c`, `$(`, ... |
 | `invalid_characters` | control or bidi-override characters |
 | `too_long`, `too_large`, `too_deep`, `too_many` | rationale > 2000, path > 520, signer > 200, proposal > 16 KiB, depth > 4, > 50 evidence refs |
 | `severity_not_lower`, `invalid_severity`, `missing_severity`, `unexpected_field` | severity rules |
 | `expiry_too_long`, `invalid_expiry`, `invalid_type` | `expires_in_days` outside 1–90 or not an integer |
 | `unknown_type`, `missing_type`, `unknown_field`, `unsupported_predicate` | schema |
 | `invalid_evidence_ref`, `unknown_evidence`, `unknown_analysis`, `unknown_investigation`, `invalid_source` | references |
+| `evidence_investigation_mismatch` | `investigation_id` given and an `evidence_refs` entry belongs to a different investigation (evidence with no investigation is allowed) |
 
 `type` in `detection_predicate, new_rule, refine_rule, rule_predicate, new_detection, refined_detection, detection_rule`
 (and no executable content) → stored with `status: "unsupported"`, `validation.ok: false`, code `unsupported`: the
 legacy engine has no data-driven predicate language, so a new/refined detection can never be applied. It can only be
 rejected.
 
-The proposal is linked to an investigation if `investigation_id` is given or all `evidence_refs` belong to one.
+The proposal is linked to an investigation if `investigation_id` is given (every investigation-scoped ref must then belong
+to it) or all investigation-scoped `evidence_refs` belong to one; refs spanning several investigations link none.
+`rationale` is run through the foundation redactor before it is stored (secrets, user names, emails, private IPs).
 Pending proposals expire after 7 days.
 
 ### Proposal record
@@ -315,8 +328,10 @@ and in the returned dict `"excludedCount": excluded,` (instead of `len(r.get("fl
     return apply_module(mid, {**module_summary(MOD_BY_ID[mid]), **r}, engine_for(V1))
 ```
 
-`engine_for(None)` (v1 failed to start) returns None and every hook is the identity. Hooks never raise into the loop
-(internal errors are logged and the input is returned). `RES` and stored `results/<id>.json` are never modified.
+`engine_for(None)` (v1 failed to start) returns None and every hook is the identity. Hooks never raise into the loop:
+every error, including engine state access (`mark_hook`, `has_active`), is logged and the input is returned, so a
+rules fault never costs a `live_loop` publication or a `module_detail` response. `RES` and stored
+`results/<id>.json` are never modified.
 
 ## 7. Limitations of legacy matching (explain in the UI)
 
@@ -329,7 +344,11 @@ and in the returned dict `"excludedCount": excluded,` (instead of `len(r.get("fl
 - File identity is not runtime identity: an exception for `proc.unsigned` on a hash applies to every process running
   those bytes, wherever this rule fires, until expiry or rollback.
 - Hashes are computed now (bounded cache keyed by path, size, mtime_ns; streamed SHA-256; never executes, copies or
-  uploads). The first match of a large file costs one read on the monitoring thread; later passes hit the cache.
+  uploads). `apply_live` runs on the monitoring thread, so per call it reads at most 4 MiB / 32 files inline
+  (`LIVE_INLINE_BYTES`, `LIVE_INLINE_FILES` in `hashing.py`); any other uncached file is queued (≤ 256 paths,
+  de-duplicated) for one background worker thread. Until its hash is cached the item does not match and keeps its
+  legacy flags; it matches on the first live iteration after the worker finishes (typically the next one, 3 s later).
+  Module hooks run on request threads and hash synchronously.
 - autoruns/sigcheck rows also require the scanner-recorded hash to equal the exception hash; memory rows only have the
   image path. Rows whose `Image Path` is "File not found" cannot match.
 - Text-module findings (persistence/tasks/network/artifacts) and msert detections cannot get exceptions; legacy
