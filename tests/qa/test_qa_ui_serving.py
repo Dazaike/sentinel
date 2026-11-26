@@ -2,7 +2,12 @@
 untrusted intel, sample, decompiler and model text). Real server.py on a temp dir (``LegacyServer``); loops never
 started, no v1 attached, no network beyond loopback.
 """
+import os
+import re
+import shutil
+import tempfile
 import unittest
+from unittest import mock
 
 from tests.support.legacy_server import LegacyServer
 
@@ -48,6 +53,38 @@ class DashboardPageTests(unittest.TestCase):
         self.assertIn("script-src 'self'", csp)
         self.assertIn("object-src 'none'", csp)
         self.assertIn("base-uri 'none'", csp)
+
+    def test_ok_built_page_gets_strict_script_policy_and_legacy_page_keeps_framing_protection(self):
+        """Phase 3 (QA-38 fix, ``server.py`` ``page_headers``): a built React page (no inline script) gets
+        ``script-src 'self'`` with no ``'unsafe-inline'``; the legacy single-file fallback (inline script) gets
+        ``'unsafe-inline'`` for scripts but the same anti-framing, plugin and base-uri rules. Assets carry nosniff."""
+        tmp = tempfile.mkdtemp(prefix="sentinel-qa-dist-")
+        try:
+            os.makedirs(os.path.join(tmp, "ui", "dist", "assets"))
+            with open(os.path.join(tmp, "ui", "dist", "index.html"), "w", encoding="utf-8") as f:
+                f.write('<!doctype html><meta name="sentinel-token" content="__TOKEN__">'
+                        '<script type="module" crossorigin src="/assets/index-qa.js"></script><div id="root"></div>')
+            with open(os.path.join(tmp, "ui", "dist", "assets", "index-qa.js"), "w", encoding="utf-8") as f:
+                f.write("export {}\n")
+            with mock.patch.object(self.legacy.server, "ROOT", tmp):
+                built = self.page()
+                asset = self.legacy.request("GET", "/assets/index-qa.js", token=False)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        legacy = self.page()  # the worktree has no ui/dist: server.py falls back to the legacy index.html
+        self.assertIn(b"<script>", legacy.body)
+        self.assertFalse(re.search(rb"<script(?![^>]*\ssrc=)[^>]*>", built.body))
+        built_csp, legacy_csp = built.header("Content-Security-Policy"), legacy.header("Content-Security-Policy")
+        self.assertIn("script-src 'self';", built_csp)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", built_csp)
+        self.assertIn("script-src 'self' 'unsafe-inline'", legacy_csp)
+        for r, csp in ((built, built_csp), (legacy, legacy_csp)):
+            for directive in ("frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'", "connect-src 'self'", "form-action 'none'"):
+                self.assertIn(directive, csp)
+            self.assertEqual(r.header("X-Frame-Options"), "DENY")
+            self.assertEqual(r.header("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(asset.status, 200)
+        self.assertEqual(asset.header("X-Content-Type-Options"), "nosniff")
 
 
 if __name__ == "__main__":

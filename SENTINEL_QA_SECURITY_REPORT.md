@@ -1,6 +1,6 @@
 # Sentinel upgrade: independent QA and security report (Agent 10)
 
-Status: **Phase 1 (backend and server.py integration) and phase 2 (UI audit of frontend pass 2) are complete.** Fix-round re-verification (phase 3) is pending: phase 1 and phase 2 results below are as first measured and do not yet reflect the fix branches.
+Status: **Phases 1 (backend and server.py), 2 (UI) and 3 (fix-round re-verification on `main` `5357369`) are complete.** All 37 phase 1–2 findings (QA-01 to QA-38; QA-07 unused) were re-tested: **34 verified-fixed, 3 partially fixed (QA-03, QA-04, QA-37; each residual is filed as a new finding), 0 still open.** Phase 3 found 14 new findings (QA-39 to QA-52), **none critical or high**: 3 medium and 11 low. Current statuses are in §5 and the final gate in §6. Earlier phase sections keep the numbers measured at the time.
 
 Every result below comes from a command run in this worktree. Anything inferred without a run is marked **[INFERENCE]**. Nothing here certifies sandbox isolation.
 
@@ -110,7 +110,32 @@ Run with cwd `C:/Users/user/sentinel-wt/a10/ui` (U8 and U9 from the worktree roo
 
 U9 is a maintenance change to a phase 1 test, made on the lead's request: the QA-31 fix makes parsing of the overlapping-sections file fast, so the old `test_ok_worker_timeout_on_amplified_input_is_typed` could no longer force a timeout. Its replacement uses a valid 32 MiB PE (seed PE plus a 32 MiB pseudo-random overlay; 2.0 s end to end on this machine with a 60 s limit, measured twice) with a 0.25 s limit, and still asserts the typed `worker_timeout`.
 
+### 3.4 Phase 3 (fix-round re-verification) commands and results
+
+Base: `git -C C:/Users/user/sentinel-wt/a10 merge --no-edit main` (fast-forward to `5357369`: fix/01-foundation, fix/02-ai, fix/03-intel, fix/04-static incl. QA-34, fix/05-rules, fix/09-history, lead QA-14 `63304bc` and QA-38 `0744896`, frontend QA-37 `8dda0b2`). `git diff 047061f HEAD -- tests/qa ui/src/qa` is empty: **no QA test was changed by the fix branches.** Python commands ran from the worktree root, UI commands from `ui/`.
+
+| # | Command | Result |
+|---|---|---|
+| F1 | `python -X faulthandler -m unittest discover -s tests -t . -v` (before the phase 3 QA files) | `Ran 746 tests in 156.526s` / `OK`. All 38 `test_finding_*` methods in `tests/qa` (the 36 phase 1–2 finding tests plus 2 legacy-named tests) now pass. |
+| F2 | `python -m unittest tests.qa.test_qa_legacy.CloseRaceTests -v`, 3 runs (QA-10, a race; each run loops its child 10 times) | `OK` ×3 |
+| F3 | `python tests/qa/perf_static_store_contention.py` (QA-01) | `burners=0 … wall=0.58s longest write tx=0.05s strings=20000` / `burners=1 … wall=165.31s longest write tx=0.30s strings=20000`. Before the fix the longest write transaction was 150.83 s; the job is still slow under GIL contention, but it no longer holds the lock |
+| F4 | `./node_modules/.bin/tsc.exe -b` | exit 0 |
+| F5 | `./node_modules/.bin/oxlint.exe` | 0 errors, 10 warnings (the same pre-existing ones) |
+| F6 | `./node_modules/.bin/vite.exe build --outDir %TEMP%/a10-build3 --emptyOutDir`, then the U4 search of the output | built in 381 ms; main chunk 383.40 kB; 0 fixture markers; the QA-37 display code is in the bundle (`api-*.js`); `index.html` has no inline script |
+| F7 | `bun test` (before the phase 3 additions) | `306 pass, 0 fail`, 10 files (includes `ui/src/qa`: the QA-37 finding test now passes) |
+| F8 | `bun test src/qa` (with the phase 3 additions) | `18 pass, 1 fail`: the failure is QA-39's finding test |
+| F9 | `python -m unittest tests.qa.test_qa_ui_serving -v` | `Ran 4 tests` / `OK` (QA-38 finding test passes; new built-page/legacy-page policy guard passes) |
+| F10 | `python -m unittest tests.qa.test_qa_fixround_foundation -v` (3 runs) | `Ran 22 tests` / `FAILED (failures=19)` each time: the 19 failures are subtests of the 6 `test_finding_*` methods; 16 `test_ok_*` pass |
+| F11 | `python -m unittest tests.qa.test_qa_fixround_static_rules -v` | `Ran 25 tests in 56.249s` / `FAILED (failures=2)`: the 2 `test_finding_*`; 23 `test_ok_*` pass |
+| F12 | `python -m unittest tests.qa.test_qa_fixround_ai_intel_history -v` | `Ran 27 tests in 12.826s` / `FAILED (failures=7)`: the 7 `test_finding_*`; 20 `test_ok_*` pass |
+| F13 | Spot checks run by hand in the worktree (`Redactor().text`, `intel.sanitize.clean`, the served CSP of a built `ui/dist` and of the legacy page) | reproduced QA-40, QA-41 (curl and camelCase forms), QA-42, QA-49 and both CSP variants exactly as the tests assert |
+| F14 | `python -X faulthandler -m unittest discover -s tests -t .` (with every phase 3 file) and `bun test` in `ui/` | `Ran 821 tests in 222.616s` / `FAILED (failures=28)`: all 28 are subtests of the 15 phase 3 `test_finding_*` methods; everything else passes. `bun test`: `307 pass, 1 fail` (QA-39's finding test) |
+
+Three phase 3 sub-auditors (foundation/server, static/deep/rules, ai/intel/history) wrote `tests/qa/test_qa_fixround_*.py` under my direction; F10–F12 are their runs. F13 and a combined rerun of the three files (`Ran 78 tests in 71.670s` / `FAILED (failures=28)`, every failure inside one of the 15 `test_finding_*` methods; see §5 "Phase 3: new findings") are mine, as are the `ui/src/qa` and `test_qa_ui_serving.py` additions.
+
 ## 4. Coverage matrix
+
+**Phase 3 status:** every phase 1–2 "fail" row below was re-tested on `5357369`; the finding named in it is now fixed, partially fixed or superseded as listed in §5 (current status column). Rows added in phase 3 are at the end of the matrix.
 
 The Tests column lists `tests/qa` files; "existing" means the package's own suite, which passes in C1.
 
@@ -199,6 +224,19 @@ The Tests column lists `tests/qa` files; "existing" means the package's own suit
 | No fabricated scores or progress | **pass** (review) | percentages only from server fractions (`ProgressBar` shows "not measurable" for null; comparison metrics with explicit denominators; detector coverage ratio); AI verdict has no score (existing `render.test.tsx`) |
 | Accessibility basics: labels on inputs and icon buttons, keyboard-resizable drawer, dialogs | **pass** (static review); **not tested** interactively | every icon-only button has `aria-label` (copy, reload); every select/input has `aria-label`, `Field` (`htmlFor`) or a wrapping `<label>`; drawer edge is `role="separator"` with `aria-valuenow/min/max`, `tabIndex=0`, ←/→/Home/End (`layout.tsx:49-87`); Radix dialogs. Focus order, focus return and screen-reader output need manual verification |
 | Desktop/mobile layout, real interaction timing | **not tested** (requires manual verification) | |
+| **Phase 3 (fix-round) additions** — `tests/qa/test_qa_fixround_*.py`, `test_qa_ui_serving.py`, `ui/src/qa/qa_ui.test.tsx` | | |
+| Job lock retry and reaper (QA-02 fix): typed 503 `db_busy` on cancel during a lock, outcome persisted after the retry budget, exactly one final event | **pass** | `test_qa_fixround_foundation.JobLockFixTests.test_ok_qa02_reaper_persists_outcome_after_lock_outlasts_retry_budget` |
+| Redaction after the QA-03/22/23 fixes: fixed forms and variants (case, quotes, `=`/space) redacted; public IPv6, hashes, `C:\Users\Public`, section names kept | **pass**, with over-matching (QA-40), residual gaps (QA-41) and trailing-period IPs (QA-42) | `test_qa_fixround_foundation.RedactionFixTests.*` |
+| Token-in-URL (double/triple/mixed encoding, path, fragment); deep JSON in free-form fields; redirect origin incl. explicit `:443`; whole `fec0::/10`; header CR/LF never echoed | **pass** | `test_qa_fixround_foundation.HttpFixTests.*`, `OutboundFixTests.*` |
+| DB backups: one per upgrade, none on a fresh DB, pruned to 3, unrelated files kept | **pass**, except QA-43 | `test_qa_fixround_foundation.BackupFixTests.*` |
+| UI page CSP/XFO (QA-38 fix): built page `script-src 'self'` only; legacy fallback `'unsafe-inline'` scripts but same framing/plugin/base rules; assets nosniff; built bundle has no inline script, eval, worker or remote CSS | **pass** | `test_qa_ui_serving.test_ok_built_page_gets_strict_script_policy_and_legacy_page_keeps_framing_protection`, `test_qa_fixround_foundation.ServerFixTests.*`; F6. Real browser rendering under the CSP **not tested** |
+| QA-37 fix (JSX runtime wrapper `ui/src/lib/jsx/`): bidi controls shown as `⟨U+…⟩` in every pass 2 view, evidence, static overview, tooltips and dialog titles; production bundle carries it | **pass**, except input `value`s (QA-39) | `qa_ui.test.tsx` → `test_ok_bidi_controls_visible_in_every_pass2_view_with_adversarial_data`; F6 |
+| Static: batched string store never exposes a partial set; failure midway leaves no staging rows; tools and Authenticode read pinned registered bytes; readers and read-only mappings coexist with the pin; open writer → typed 409 `artifact_in_use`, artifact stays valid; pin released on error; per-section entropy unchanged, total work ≤ 2× file size | **pass** | `test_qa_fixround_static_rules.StaticFixRoundQa.*`, `EntropyAmplificationFixQa.*` |
+| Deep/static changed-artifact markers on every sub-resource (QA-34/35) | **pass** | `test_ok_qa34_…`, `test_ok_qa35_…` |
+| Rules: cross-investigation refs, markup variants (entities, fullwidth, case, whitespace) rejected; ordinary text accepted; secrets never served; hooks fail open; off-thread hashing bounded and de-duplicated; 4 high-severity rules not exceptable | **pass**, except QA-51 (placeholders rejected) and QA-52 (hash cache) | `test_qa_fixround_static_rules.RulesFixRoundQa.*` |
+| AI: approval bound to operation, provider, model, mode, targets and chat message; key schema rejects controls without echo; D9 GET zero egress, POST gated, audited, bounded | **pass**, except QA-44, QA-45, QA-46 | `test_qa_fixround_ai_intel_history.CloudApprovalBindingTests.*`, `ModelDiscoveryTests.*`, `ApiKeySchemaTests.*`, `PromptNeutralizationTests.*` |
+| Intel: query allow-list and secret names; sanitizer bypass set (nested tags, `<svg/onload`, autolinks, reference links, entities); stored rows re-sanitized on read; api_key trailing newline | **pass**, except QA-47, QA-48, QA-49 | `test_qa_fixround_ai_intel_history.FullUrlQueryTests.*`, `SanitizerTests.*`, `IntelSourceReadTests.*`, `IntelApiKeyTests.*` |
+| History: `App.close()` joins the recorder, bounded while it is blocked on a locked DB; cleanup target exact; exports and filenames free of bidi controls; watchlist wildcard needs two labels | **pass**, except QA-50 | `test_qa_fixround_ai_intel_history.RecorderCloseTests.*`, `ExportBidiTests.*`, `HistoryValidationTests.*`; F2 |
 
 ## 5. Findings
 
@@ -210,9 +248,92 @@ Severity scale:
 
 Owners follow LEDGER §2: foundation = Agent 1, ai = 2, intel = 3, staticanalysis = 4, rules = 5, deep = 6, sandbox = 7, frontend = 8, history = 9, `server.py`/`sentinel/app.py` = Lead.
 
-All findings are **open**.
+**Phase 3 status (re-tested on `5357369`):** 34 verified-fixed, 3 partially fixed, 0 still open; 14 new findings QA-39 to QA-52 are **open**.
 
-**There are no critical or high findings in phase 1 or phase 2.** In particular, no approval bypass, no sample execution, no argument injection, no host execution fallback, no way to mark sandbox containment as verified, no raw-HTML sink and no active link to a non-provider URL in the UI was found.
+**There are no critical or high findings in any phase.** In particular, no approval bypass, no sample execution, no argument injection, no host execution fallback, no way to mark sandbox containment as verified, no raw-HTML sink and no active link to a non-provider URL in the UI was found.
+
+### Phase 3: status of phase 1–2 findings
+
+"verified-fixed" means the original `test_finding_*` now passes (none was edited, §3.4) and the phase 3 regression tests for that fix pass. "partially fixed" means the reported case is fixed but a closely related case in the same scope is not; the residual is filed as a new finding.
+
+| ID | Status | Evidence (phase 3) |
+|---|---|---|
+| QA-01 | verified-fixed | `WriteLockHoldTests` passes (longest tx 0.27 s); F3: 0.30 s at 20000 strings (was 150.83 s); `test_ok_qa01_partial_strings_never_visible_during_batched_store`, `test_ok_qa01_failure_midway_leaves_no_staging_rows_…` |
+| QA-02 | verified-fixed | phase 1 test passes; `test_ok_qa02_reaper_persists_outcome_after_lock_outlasts_retry_budget` (cancel during lock → 503 `db_busy`, `Retry-After`, one final event) |
+| QA-03 | partially fixed | the four reported forms and their variants are redacted (`test_ok_qa03_fixed_cli_forms_and_their_variants_redacted`); other common credential forms still sent → QA-41 |
+| QA-04 | partially fixed | query allow-list and secret names fixed (`test_ok_qa04_secret_query_params_redacted`, `test_ok_query_allow_list_drops_unknown_and_rejects_secret_names`); `;jsessionid=` path parameters still sent → QA-47 |
+| QA-05 | verified-fixed | phase 1 test passes; `test_ok_markup_and_link_bypasses_neutralized`, `test_ok_rows_from_old_sanitizer_resanitized_on_read` (over-deletion: QA-49) |
+| QA-06 | verified-fixed | phase 1 test passes; `test_ok_qa06_refs_must_belong_to_the_given_investigation`, `test_ok_qa06_without_investigation_id_…` |
+| QA-08 | verified-fixed | both phase 1 tests pass; `test_ok_qa08_engine_state_faults_return_inputs_unchanged` |
+| QA-09 | verified-fixed | phase 1 test passes (0 files hashed inline); `test_ok_qa09_large_file_hashed_off_thread_then_matches_on_a_later_iteration`, `…_queue_bounded_deduplicated_single_worker`, `…_budgeted_inline_hash_bounded_per_call` |
+| QA-10 | verified-fixed | `CloseRaceTests` OK in F1 and 3 more runs (F2); `test_ok_close_joins_recorder`, `test_ok_close_bounded_while_recorder_blocked_on_locked_db` (9.5 s, no crash) |
+| QA-11 | verified-fixed | phase 1 test passes; `BackupFixTests.test_ok_*` (new edge case: QA-43) |
+| QA-12 | verified-fixed | phase 1 test passes; `test_ok_qa12_…` (double/triple/mixed encoding, path, fragment) |
+| QA-13 | verified-fixed | phase 1 test passes; `test_ok_qa13_…` (deep nesting in free-form fields never 500) |
+| QA-14 | verified-fixed | phase 1 test passes; `test_ok_qa14_…` |
+| QA-15 | verified-fixed | phase 1 test passes; `test_ok_compare_approval_not_usable_for_other_operation_or_targets`, `test_ok_explain_approval_not_usable_for_compare_or_other_model`, `test_ok_chat_approval_bound_to_exact_message` (reordered targets accepted once: same sorted set) |
+| QA-16 | verified-fixed | phase 1 test passes (`policy.py:62-63` ships both gates disabled with a reason) |
+| QA-17 | verified-fixed | phase 1 test passes (`approvals.py:109` filters by session) |
+| QA-18 | verified-fixed | phase 1 test passes; `test_ok_cleanup_binder_requires_exact_target` |
+| QA-19 | verified-fixed | phase 1 test passes; `test_ok_qa19_…` (explicit `:443` same origin; other port drops credentials and body) |
+| QA-20 | verified-fixed | phase 1 test passes; `test_ok_qa20_…` (literal, DNS, redirect) |
+| QA-21 | verified-fixed | phase 1 test passes; `test_ok_ai_api_key_rejected_without_echo`, `test_ok_legacy_stored_bad_key_never_echoed_or_sent`, `test_ok_qa21_…` ×2, `test_ok_intel_api_key_trailing_newline_and_controls_rejected` |
+| QA-22 | verified-fixed | phase 1 test passes; `test_ok_qa22_…` |
+| QA-23 | verified-fixed | phase 1 test passes; `test_ok_qa23_…`, `test_ok_redaction_keeps_ordinary_evidence` (trailing-period case: QA-42) |
+| QA-24 | verified-fixed | phase 1 test passes; `test_ok_get_models_is_storage_only_zero_egress`, `test_ok_post_discovery_*`, `test_ok_hostile_and_huge_model_lists_bounded`; UI: `test_ok_model_discovery_is_a_click_only_post_and_the_stored_list_is_a_get` |
+| QA-25 | verified-fixed | phase 1 test passes; `test_ok_qa25_markup_and_handler_variants_rejected_in_rationale_and_reason`, `test_ok_qa25_ordinary_text_still_accepted` (placeholder regression: QA-51) |
+| QA-26 | verified-fixed | phase 1 test passes; `test_ok_qa26_secrets_in_rationale_and_reason_never_served` |
+| QA-27 | verified-fixed | phase 1 test passes; `test_ok_markup_and_link_bypasses_neutralized` |
+| QA-28 | verified-fixed | phase 1 test passes; `test_ok_all_formats_default_and_raw_strip_bidi` |
+| QA-29 | verified-fixed | phase 1 test passes; `test_ok_format_and_bidi_characters_removed_from_prompt` (line separators: QA-46) |
+| QA-30 | verified-fixed | phase 1 test passes; `test_ok_watchlist_wildcard_needs_two_labels` (multi-label suffixes: QA-50) |
+| QA-31 | verified-fixed | phase 1 test passes (it now counts nothing, because the section path no longer calls `peparse.entropy`); the replacement measure `test_ok_overlapping_sections_scan_each_byte_a_bounded_number_of_times` reads 2.0× the file size with 96 overlapping sections, as with one (was 97×); `test_ok_span_entropies_equal_per_span_reference_…` (400 random span sets) |
+| QA-32 | verified-fixed | phase 1 test passes; `test_ok_qa32_tool_reads_registered_bytes_and_file_cannot_be_swapped_while_pinned`, `test_ok_pin_coexists_with_readers_and_read_only_mappings`, `test_ok_open_writer_gives_typed_artifact_in_use_…`, `test_ok_pin_released_when_a_step_inside_it_fails` |
+| QA-33 | verified-fixed | phase 1 test passes; `test_ok_qa33_signature_observed_on_pinned_registered_bytes` |
+| QA-34 | verified-fixed | phase 1 test passes; `test_ok_qa34_functions_list_detail_and_share_marked_only_when_changed` |
+| QA-35 | verified-fixed | phase 1 test passes; `test_ok_qa35_every_static_sub_resource_marked_only_when_changed` |
+| QA-37 | partially fixed | phase 2 test passes; `test_ok_bidi_controls_visible_in_every_pass2_view_with_adversarial_data`; prefilled input values still raw → QA-39 |
+| QA-38 | verified-fixed | phase 2 test passes; `test_ok_built_page_gets_strict_script_policy_and_legacy_page_keeps_framing_protection`; F13 |
+
+### Phase 3: new findings
+
+All are **open**. Tests are `test_finding_*` methods that fail while the finding is open (F8, F10–F12, and my combined rerun: `python -m unittest tests.qa.test_qa_fixround_foundation tests.qa.test_qa_fixround_ai_intel_history tests.qa.test_qa_fixround_static_rules tests.qa.test_qa_ui_serving` → `Ran 78 tests in 71.670s` / `FAILED (failures=28)`, all 28 inside the 15 Python `test_finding_*` methods).
+
+| ID | Sev | Title | Owner | Test |
+|---|---|---|---|---|
+| QA-41 | medium | Redaction still sends other common credential forms: `curl -ubob:PASS`/`-U`, camelCase names (`accessToken=`, `"refreshToken":`, `clientSecret=`, `?sessionToken=`), Windows plaintext passwords (`ConvertTo-SecureString "pw" -AsPlainText`, `net user bob pw /add`, `schtasks … /rp pw`, `sqlcmd -P pw`) (QA-03 residual) | 1 | `test_qa_fixround_foundation.RedactionFixTests.test_finding_curl_attached_user_password_not_redacted`, `…test_finding_camelcase_secret_names_not_redacted_in_text_and_query`, `…test_finding_windows_plaintext_credential_forms_not_redacted` |
+| QA-47 | medium | Intel full-URL lookups still send `;jsessionid=`/`;sid=` path parameters (QA-04 residual) | 3 | `test_qa_fixround_ai_intel_history.FullUrlQueryTests.test_finding_path_parameter_session_id_sent_in_full_url_mode` |
+| QA-52 | medium | Rules hash cache is keyed by path, size and mtime: an in-place same-size swap that restores the mtime keeps the file excepted (pre-existing, not a regression) | 5 | `test_qa_fixround_static_rules.RulesFixRoundQa.test_finding_rules_hash_cache_trusts_size_and_mtime_so_swapped_file_stays_excepted` |
+| QA-39 | low | Bidi controls still raw in prefilled input values (Static tab "File to analyze" from the sample path) (QA-37 residual) | 8 | `ui/src/qa/qa_ui.test.tsx` → `test_finding_bidi_controls_raw_in_prefilled_input_values` |
+| QA-40 | low | Redaction over-matching destroys ordinary evidence: `-PassThru -WindowStyle Hidden` → `-PassThru <redacted> Hidden`, `/passive /norestart`, `http://keycloak:8080/…` → `http://keycloak:<redacted>`, `--hotkey F12` | 1 | `test_qa_fixround_foundation.RedactionFixTests.test_finding_secret_flag_pattern_swallows_next_switch_and_url_authority` |
+| QA-42 | low | A private IP followed by a full stop is not redacted (`192.168.1.10.`, `fd00::1.`) | 1 | `…RedactionFixTests.test_finding_private_ip_before_sentence_period_not_redacted` |
+| QA-43 | low | Backup pruning can delete the backup it just wrote when older backups carry later timestamps (clock moved back, copied data folder); the upgrade then runs without a backup | 1 | `test_qa_fixround_foundation.BackupFixTests.test_finding_prune_deletes_the_backup_it_just_wrote_when_older_backups_have_later_stamps` |
+| QA-44 | low | Discovered model ids and `default_model` accept a trailing newline (`$` instead of `\Z`/`fullmatch`; same class as `688b08c`) | 2 | `test_qa_fixround_ai_intel_history.ModelDiscoveryTests.test_finding_discovered_model_id_with_trailing_newline_stored` |
+| QA-45 | low | Cancelling model discovery is ignored: the job completes and overwrites the stored list | 2 | `…ModelDiscoveryTests.test_finding_cancelled_model_discovery_still_completes_and_overwrites_list` |
+| QA-46 | low | U+2028/U+2029 reach the prompt's data block raw (`clean_text` drops only Cc/Cf/Cs/Co/Cn) | 2 | `…PromptNeutralizationTests.test_finding_line_separators_reach_prompt_data_block` |
+| QA-48 | low | Intel secret-name check matches substrings, so harmless URLs (`keyword=`, `side=`, `codec=`, `assessment=`, `design=`) are refused as `sensitive_url` | 3 | `…FullUrlQueryTests.test_finding_benign_query_names_rejected_by_substring_match` |
+| QA-49 | low | Intel sanitizer deletes text that is not a tag: `if size < max and flag > 0` → `if size 0` | 3 | `…SanitizerTests.test_finding_non_tag_angle_text_deleted` |
+| QA-50 | low | Watchlist accepts `*.co.uk`/`*.com.au` (QA-30 residual; watchlists only notify) | 9 | `…HistoryValidationTests.test_finding_watchlist_accepts_multi_label_public_suffix_wildcard` |
+| QA-51 | low | QA-25 regression: a model proposal whose rationale quotes Sentinel's own placeholders (`<user>`, `<private-ip>`, `<redacted>`) is rejected 422 `executable_content` | 5 | `test_qa_fixround_static_rules.RulesFixRoundQa.test_finding_rationale_quoting_sentinel_redaction_placeholders_rejected` |
+
+| ID | Files | Expected → actual | Suggested fix |
+|---|---|---|---|
+| QA-39 | `ui/src/lib/jsx/display.ts:20` (`TEXT_ATTRS` deliberately excludes `value`); sink `ui/src/features/static/StaticTab.tsx:517` (`useState(hints.paths[0])`), `:536` | `C:\Users\Public\invoice‮fdp.exe` in the snapshot path → the "File to analyze" field (the file the user is about to register) shows `…invoiceexe.pdf` | Show a visible marker or warning next to inputs prefilled from evidence (e.g. render `showControls(path)` as a hint and a "direction controls" tag like `CopyValue`); keep the raw value in the field so the path still resolves |
+| QA-40 | `sentinel/foundation/redaction.py:25` | Ordinary switches and URL authorities kept → the value after any flag containing `pass`/`key`/`token`… is redacted, even when it is the next switch or a port/path | In the space-separated form, never take a value starting with `-` or `/`; require the secret word to be a whole flag segment; add `(?<![\w:/-])` before `/` |
+| QA-41 | `sentinel/foundation/redaction.py:18-41` | The listed values redacted before cloud transfer → sent verbatim (FakeTransport body) | Treat lower→upper case changes as name boundaries (the dict-key path `SECRET_KEY` already catches these); optional separator for `-u`/`-U` values containing `:`; patterns for `ConvertTo-SecureString … -AsPlainText`, `net user <u> <pw>`, `/rp <pw>`, `-P <pw>` |
+| QA-42 | `sentinel/foundation/redaction.py:65-66` | `beacon to 192.168.1.10.` → `<private-ip>.`; actual unchanged (IPv4 since baseline; IPv6 via the QA-23 fix) | Allow a trailing `.` not followed by a digit |
+| QA-43 | `sentinel/foundation/db.py:284-289` (`old[:-keep]` sorted by the UTC stamp in the name) | New backup always survives → deleted immediately when existing names sort later; function still returns its path | Exclude the new file from pruning, or prune by mtime |
+| QA-44 | `sentinel/ai/providers.py:24` (`MODEL_RE`, used at `:348`, `service.py:147`), `ai/schemas.py:6` | `"evil\n"` skipped / 422 → stored `['evil\n','fine']`; `POST /providers` with `default_model: "m\n"` → 201 | `fullmatch` or `\Z` |
+| QA-45 | `sentinel/ai/service.py:763-774` | Cancel during discovery → `cancelled`, list unchanged; actual `completed`, list overwritten | `job.check()` before `set_models` |
+| QA-46 | `sentinel/ai/prompts.py:64-71` | U+2028/2029 removed (as intel does) → raw in `command_line`/`window_title` | Also drop Zl/Zp, or escape them in the data block |
+| QA-47 | `sentinel/intel/indicators.py:127` (path kept verbatim) | `;jsessionid=…` refused as `sensitive_url` or dropped → sent to URLhaus | Apply the secret-name check to `;name=value` path segments, or strip them |
+| QA-48 | `sentinel/intel/indicators.py:30-31` | Harmless parameter names dropped (they are dropped anyway) and the lookup proceeds → whole URL refused | Match on token boundaries, or drop unknown parameters without rejecting |
+| QA-49 | `sentinel/intel/sanitize.py:17` (`_TAG` allows whitespace after `<`) | `if size < max and flag > 0` kept with fullwidth brackets → `if size 0` | Drop the `\s*` after `<` |
+| QA-50 | `sentinel/history/service.py:68-70` | `*.co.uk` → 422; actual 201 | Small list of multi-label public suffixes |
+| QA-51 | `sentinel/rules/validation.py:34` (`EXEC_RE` `[<>]`); placeholders from `foundation/redaction.py:10`; UI submits the model proposal verbatim (`ui/src/features/rules/RulesTab.tsx:347`) | Proposal rationale with `<user>`/`<private-ip>`/`<redacted>` → 201; actual 422 | Allow the exact placeholders, or reject only tag-like `<\s*[a-z!/?]` |
+| QA-52 | `sentinel/rules/hashing.py:74` (cache key `(path, size, mtime_ns)`), contrary to `rules/engine.py:7-11` ("exceptions bind to content") | After an in-place same-size rewrite that restores the mtime, the rule's flag returns → stays suppressed until the cache is cleared (companion `test_ok_swapped_file_flag_returns_once_the_hash_is_recomputed`) | Short TTL with background re-hash; add the NTFS file id and change time to the key |
+
+The tables and texts below are the phase 1–2 descriptions as first reported (files, lines and actual behaviour refer to the code before the fix round). Current statuses are in the phase 3 table above.
 
 ### Summary table
 
@@ -395,31 +516,45 @@ IDs are stable. QA-07 was merged into QA-22 during triage and is unused.
 - **Phase 2: model discovery and the provider Test button contact the provider with its stored key without a confirmation dialog.** This matches decision D9 (user action, outbound toggle and key required, no evidence sent, audited).
 - **Phase 2: legacy Inspector links** (`ui/src/components/Inspector.tsx:53`, `:109`, `:347-348`) open VirusTotal and AbuseIPDB pages for a hash or remote IP with `rel="noreferrer"` (which implies `noopener`). They predate the upgrade and do not go through `providerSourceHref`; the hosts are fixed and values are encoded or hex hashes.
 - **Phase 2: the raw-export confirm handler re-reads the format radio** (`replay.tsx:250-251`) instead of the approved `req.params.format`. The modal dialog blocks a change, and the server rejects a mismatch, so this is not filed.
+- **Phase 3: rules rationale now rejects every `<` and `>`** (QA-25 fix), so ordinary text such as `size > 1 MB`, `a < b` or `->` gets 422. `docs/api/rules.md` documents this; a usability trade-off, not filed (the placeholder case is QA-51 because Sentinel itself produces it).
+- **Phase 3: the QA-31 phase 1 test now passes partly because the section path no longer calls `peparse.entropy`.** Its assertion counts nothing, so the fix is evidenced by the replacement measure in `test_qa_fixround_static_rules` (2.0× file size), not by that test alone.
+- **Phase 3: QA-01's job is still slow under GIL contention** (165 s wall for 20000 strings with one CPU-bound job, F3), but it holds the write lock at most 0.30 s, so other writers are no longer blocked.
+- **Phase 3: [INFERENCE, not tested]** `http.py` answers any lock error with 503 `db_busy` saying nothing changed. A handler that consumed an approval and then failed on a later write would leave the user with a consumed approval; the retry then gets `approval_invalid`. Agent 1.
+- **Phase 3: the QA-37 runtime wrapper maps text only on DOM elements.** Strings returned directly by components, fragment children, Radix-rendered text (tab triggers) and input `value`s bypass it; tooltips and dialog titles/descriptions are wrapped explicitly. A grep of product code found untrusted text only in the input case (QA-39); `<option>` children without `value` (`References.tsx:208,217`, `BaselinesView.tsx:390`, `GraphTab.tsx:93,102`) carry server enums, not sample text. Agent 8 should keep this in mind for new screens.
+- **Phase 3: the rules background hash worker and its queue** are a daemon that exits when idle and is not joined on close; hygiene only. Error responses (403/404 JSON) from `server.py` carry no `nosniff`; hygiene only. Artifact records keep the raw `path` (may contain U+202E) by design; `display_name` is cleaned.
 
-## 6. Release gate (phases 1 and 2, before the fix round)
+## 6. Release gate (final, after phase 3 on `5357369`)
 
-**Rule:** an open critical or high finding blocks the affected feature. Phases 1 and 2 have **none**, so no feature is blocked on that basis. The gate below also applies the contract's execution rule.
+**Rule:** an open critical or high finding blocks the affected feature. No phase found one, so no feature is blocked on that basis. The gate also applies the contract's execution rule. Open items are the phase 3 findings (§5); all phase 1–2 findings are fixed or partially fixed with the residual filed.
 
 | Feature | Gate | Conditions |
 |---|---|---|
-| Legacy monitoring, scans, rules, exclusions | **Ship** | Unchanged behaviour verified (byte-identical with v1 attached). Fix QA-08 soon: an engine fault costs one live iteration. |
-| v1 foundation (HTTP, auth, approvals, jobs, artifacts, audit) | **Ship** | Fix QA-02 and QA-01 before heavy concurrent use; the low items can follow. |
+| Legacy monitoring, scans, rules, exclusions | **Ship** | Unchanged behaviour (byte-identical with v1 attached; F1). QA-08 fixed. Four high-severity identity rules are now non-exceptable (verified). |
+| v1 foundation (HTTP, auth, approvals, jobs, artifacts, audit) | **Ship** | QA-01, QA-02 and all foundation lows verified fixed. Open lows: QA-43 (backup pruning edge case). |
 | AI explain: local provider | **Ship enabled** | |
-| AI explain/chat/compare: cloud provider | **Ship disabled by default** (`network.outbound_enabled=false`, per-transfer approval with exact preview) | Fix QA-03, QA-22, QA-23 (redaction) and QA-21 before recommending cloud use; QA-15, QA-24 are low. |
-| Intel lookups | **Ship disabled by default** (outbound off, per-lookup approval) | Fix QA-04 and QA-05 before relying on full-URL mode or rendering source text. |
-| Static analysis (basic, advanced with optional tools) | **Ship** | Fix QA-31, QA-32, QA-33, QA-35; QA-01 as above. |
-| Rule proposals and exceptions | **Ship** | Fix QA-06; QA-09, QA-25, QA-26 are low. |
-| Deep analysis (local Ghidra decompile, references, compare) | **Ship enabled where Ghidra is configured** | Not verified with a real Ghidra. QA-34 is low. `deep.code_transfer` and `deep.reference_fetch` must stay disabled (they are; harden per QA-16). |
+| AI explain/chat/compare: cloud provider | **Ship disabled by default** (`network.outbound_enabled=false`, per-transfer approval with exact preview) | QA-03/21/22/23/15/29 fixed. Fix **QA-41 (medium)** before recommending cloud use on hosts where command lines may carry credentials; the user still sees the exact redacted preview before approving. QA-40 (over-redaction), QA-42, QA-46 are low. |
+| AI model discovery (D9) | **Ship** | GET is storage-only (zero egress, verified); POST gated by outbound and key, audited, bounded. QA-44, QA-45 low. |
+| Intel lookups | **Ship disabled by default** (outbound off, per-lookup approval with exact preview) | QA-05/27 fixed (source text safe to render). Fix **QA-47 (medium)** before relying on full-URL mode; hash/IP/domain lookups are unaffected. QA-48, QA-49 low. |
+| Static analysis (basic, advanced with optional tools) | **Ship** | QA-01, QA-31, QA-32, QA-33, QA-35 verified fixed; `artifact_in_use` behaves correctly (readers coexist; writers get a typed 409). |
+| Rule proposals and exceptions | **Ship** | QA-06/09/25/26 fixed. Fix **QA-52 (medium)** (hash cache keyed by size+mtime) before relying on hash-bound exceptions on hosts where a sample may rewrite excepted files; QA-51 low (model proposals quoting placeholders are refused, fail-safe). |
+| Deep analysis (local Ghidra decompile, references, compare) | **Ship enabled where Ghidra is configured** | Not verified with a real Ghidra. QA-34 fixed. `deep.code_transfer` and `deep.reference_fetch` ship disabled at foundation level (QA-16 fixed). |
 | Sandbox: status, backends, preflight, reports | **Ship (read-only)** | |
-| Sandbox: execution (`sandbox.start`) | **MUST stay disabled** | Containment was not independently verified for any backend in this environment, and must never be certified from config or a UI label. Verified: it cannot be enabled via API, settings, env or DB. |
-| History, timeline, baselines, exports, replay | **Ship** | QA-10, QA-18, QA-28, QA-30 are low. |
-| Frontend (`ui/`) | **Ship** | Builds, type-checks, lints (baseline warnings only) and passes its tests; fixtures absent from the bundle; no HTML sink, no non-provider link, token header-only, approvals only from confirm handlers, sandbox Start disabled with the reason, exports Blob-only, D9 respected. Fix QA-38 (Lead: CSP and anti-framing on the page) before relying on cloud AI or intel approvals in daily use; QA-37 is low. Interactive behaviour, focus management and mobile layout are **not tested** and need a manual pass by the user. |
+| Sandbox: execution (`sandbox.start`) | **MUST stay disabled** | Containment was not independently verified for any backend in this environment, and must never be certified from config or a UI label. Verified again in F1 (`test_qa_sandbox` OK) and in the UI (Start disabled with the reason). |
+| History, timeline, baselines, exports, replay | **Ship** | QA-10, QA-18, QA-28, QA-30 verified fixed (close joins the recorder; F2). QA-50 low. |
+| Frontend (`ui/`) | **Ship** | tsc/oxlint (baseline warnings only)/build/`bun test` pass; no fixture code in the bundle; QA-38 fixed (CSP with `frame-ancestors 'none'`, XFO DENY; strict `script-src 'self'` for the built page); QA-37 fixed for rendered text. QA-39 low. Interactive behaviour, real rendering under the CSP, focus management and mobile layout are **not tested** and need a manual pass by the user. |
 
 ## 7. Phase 2 (UI audit): done
 
-- Commands and results: §3.3. Coverage: the Frontend rows of §4. New findings: QA-37 (low, Agent 8) and QA-38 (medium, Lead).
+- Commands and results: §3.3. Coverage: the Frontend rows of §4. New findings: QA-37 (low, Agent 8) and QA-38 (medium, Lead), both re-verified in phase 3.
 - New tests:
-  - `ui/src/qa/qa_ui.test.tsx` (bun test; 17 tests, 16 `test_ok_*`, 1 `test_finding_*`). It uses the captured responses (`contract2.ts`) and fixtures with the hostile payload prepended to every free-text field and every URL field set to `javascript:`, re-validated through the client validators, so the render tests follow future response shapes. The source guards read `ui/src` product files (tests, fixtures and test helpers excluded).
-  - `tests/qa/test_qa_ui_serving.py` (unittest; 2 `test_ok_*`, 1 `test_finding_*`).
+  - `ui/src/qa/qa_ui.test.tsx` (bun test; 17 tests in phase 2, 19 after phase 3). It uses the captured responses (`contract2.ts`) and fixtures with the hostile payload prepended to every free-text field and every URL field set to `javascript:`, re-validated through the client validators, so the render tests follow future response shapes. The source guards read `ui/src` product files (tests, fixtures and test helpers excluded).
+  - `tests/qa/test_qa_ui_serving.py` (unittest; 3 tests in phase 2, 4 after phase 3).
 - Interactive behaviour is **not tested (requires manual verification)**, because browser automation is not allowed here: clicking through approval dialogs, keyboard resizing of the drawer, focus trapping and return, screen-reader names, mobile layout, the real download of an export, and the dev fixture mode.
-- Phase 3 (fix-round re-verification) waits for the lead's message with `main` carrying all fix branches.
+
+## 8. Verification history
+
+| Phase | Base | What was run | Outcome |
+|---|---|---|---|
+| 1 — backend and `server.py` | `main` `5dd3015` | C1–C12 (§3): 488 existing tests, 219 new QA tests, perf script | 34 findings QA-01 to QA-35 (QA-07 unused; 9 medium, 25 low); no critical or high |
+| 2 — UI audit | `main` `78655d9` (frontend pass 2) | U1–U9 (§3.3): tsc, oxlint, vite build + bundle search, `bun test`, static review, `ui/src/qa`, `test_qa_ui_serving` | QA-37 (low), QA-38 (medium); no critical or high. Worker-timeout test retargeted on the lead's request |
+| 3 — fix-round re-verification | `main` `5357369` (all fix branches, rebuilt UI) | F1–F14 (§3.4): full Python suite (746 OK) with untouched QA tests, QA-10 race ×3, QA-01 perf script, UI checks, diff review of every fix with three sub-auditors, 77 new phase 3 tests (`tests/qa/test_qa_fixround_*.py`: 74 = 59 `test_ok_*` + 15 `test_finding_*`; `ui/src/qa`: 1 ok + 1 finding; `test_qa_ui_serving`: 1 ok), final combined run 821 Python tests + 308 UI tests | 34 verified-fixed, 3 partially fixed (QA-03, QA-04, QA-37), 0 still open; 14 new findings QA-39 to QA-52 (3 medium, 11 low); no critical or high |
