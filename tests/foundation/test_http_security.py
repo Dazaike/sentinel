@@ -76,6 +76,12 @@ class HttpSecurityTests(unittest.TestCase):
         self.assertEqual(sorted(x["path"] for x in e["details"]["errors"]), ["$.extra", "$.target.type"])
         self.err(self.c.post("/jobs/job_x/cancel", {"unexpected": True}), 422, "validation_failed")
 
+    def test_encoded_token_in_url_and_deeply_nested_json(self):
+        enc = "".join(f"%{b:02x}" for b in self.env.token.encode())
+        self.err(self.c.get(f"/health?q={enc}"), 401, "token_in_url")
+        self.err(self.c.get(f"/health?q={enc.replace('%', '%25')}"), 401, "token_in_url")  # double-encoded
+        self.err(self.c.request("POST", "/investigations", raw_body=b"[" * 20000 + b"]" * 20000), 400, "invalid_json")
+
     def test_not_found_and_method(self):
         self.err(self.c.get("/nope"), 404, "not_found")
         self.err(self.c.post("/health", {}), 405, "method_not_allowed")

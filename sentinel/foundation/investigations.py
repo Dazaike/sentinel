@@ -4,6 +4,7 @@ Rule severity (deterministic legacy rules, including excluded flags) is stored w
 never overwritten by any AI verdict; verdicts live in analyses.
 """
 import hashlib
+import re
 from datetime import datetime, timezone
 
 from .errors import ApiError, Conflict, NotFound
@@ -70,6 +71,23 @@ def _flags(flags):
 
 def _missing(record, fields):
     return sorted(k for k in fields if record.get(k) in (None, ""))
+
+
+BIDI_RE = re.compile("[\u202a-\u202e\u2066-\u2069]")  # bidi embedding/override/isolate controls
+
+
+def _strip_bidi(v, counter):
+    """Copy of ``v`` with bidi controls removed from every string value (so 'invoice<RLO>fdp.exe' cannot display as
+    'invoiceexe.pdf'); ``counter[0]`` counts the strings changed."""
+    if isinstance(v, str):
+        out = BIDI_RE.sub("", v)
+        counter[0] += out != v
+        return out
+    if isinstance(v, dict):
+        return {k: _strip_bidi(x, counter) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_strip_bidi(x, counter) for x in v]
+    return v
 
 
 class InvestigationService:
@@ -179,6 +197,13 @@ class InvestigationService:
         collected = snap.get("collected_iso") or _epoch_iso(snap.get("collected_ts"))
         missing = list(snap["missing"])
         lims = list(snap["limitations"])
+        stripped = [0]
+        snap["label"] = _strip_bidi(snap["label"], stripped)
+        if target["type"] != "artifact":  # sample-controlled live/module data (artifact records are verified identities)
+            snap["record"] = _strip_bidi(snap["record"], stripped)
+        if stripped[0]:
+            lims.append(f"Bidirectional text control characters (U+202A-U+202E, U+2066-U+2069) were removed from "
+                        f"{stripped[0]} field(s); their presence can indicate a disguised name.")
         if not collected:
             missing.append("collected_at")
             lims.append("The source did not record a collection time; observed_at is the snapshot time.")

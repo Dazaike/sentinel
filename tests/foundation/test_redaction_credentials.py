@@ -26,7 +26,7 @@ class RedactionTests(unittest.TestCase):
         cases = {
             "tool.exe --password=hunter2 -v": "tool.exe --password=<redacted> -v",
             "tool.exe --token abcdef123": "tool.exe --token <redacted>",
-            "net use /user:x /password:Secr3t": "net use /user:x /password:<redacted>",
+            "net use /user:x /password:Secr3t": "net use /user:<user> /password:<redacted>",
             'curl -H "Authorization: Bearer eyJhbGciOi.payload.sig"': 'curl -H "Authorization: Bearer <redacted>"',
             "https://u:pa55@host/x": "https://u:<redacted>@host/x",
             "GET /a?api_key=XYZ123&ok=1": "GET /a?api_key=<redacted>&ok=1",
@@ -37,6 +37,35 @@ class RedactionTests(unittest.TestCase):
         for src, want in cases.items():
             with self.subTest(src=src):
                 self.assertEqual(self.t(src), want)
+
+    def test_cli_credentials_token_formats_and_private_ipv6(self):
+        cases = {
+            "curl -u bob:Hunter2 https://x.example/": "curl -u <redacted> https://x.example/",
+            "gpg --passphrase=Hunter2 -d f": "gpg --passphrase=<redacted> -d f",
+            "aws_secret_access_key=Hunter2Value": "aws_secret_access_key=<redacted>",
+            '"refresh_token": "abc123"': '"refresh_token": <redacted>',
+            "sshpass -p Hunter2 ssh host": "sshpass -p <redacted> ssh host",
+            "7z x -pHunter2 a.7z": "7z x -p<redacted> a.7z",
+            "--slack xoxb-123456789012-123456789012-abcdefghij": "--slack <redacted>",
+            "k AIzaSyA0123456789abcdefghijklmnopqrstu": "k <redacted>",
+            "k sk_live_abcdef0123456789": "k <redacted>",
+            "runas /user:carol cmd": "runas /user:<user> cmd",
+            "bind fd00::1234:5678 and fec0::1 and fe80::1%eth0, not 2606:4700::1111":
+                "bind <private-ip> and <private-ip> and <private-ip>, not 2606:4700::1111",
+            "::ffff:10.0.0.1 std::string 12:30:45": "<private-ip> std::string 12:30:45",
+            "python -u script.py --verbose": "python -u script.py --verbose",
+            "max_tokens: 100": "max_tokens: 100",
+        }
+        for src, want in cases.items():
+            with self.subTest(src=src):
+                self.assertEqual(self.t(src), want)
+
+    def test_sensitive_query_parameters(self):
+        for q in ("auth=A", "refresh_token=B", "session_token=C", "X-Amz-Signature=D", "X-Amz-Credential=E", "sig=F",
+                  "access_token=G", "code=H"):
+            with self.subTest(q=q):
+                self.assertEqual(self.t(f"https://e.example/p?x=1&{q}"), f"https://e.example/p?x=1&{q.split('=')[0]}=<redacted>")
+        self.assertFalse(R.text("https://e.example/p?keyword=a&page=2")[1])
 
     def test_structured_and_deterministic(self):
         obj = {"cmd": "x.exe --password=a", "api_key": "k", "input_tokens": 5, "nested": [{"path": r"C:\Users\alice\a"}], "ok": "fine"}

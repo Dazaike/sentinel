@@ -129,6 +129,71 @@ class DatabaseTests(unittest.TestCase):
             c.execute("INSERT INTO t VALUES (1)")
         self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM t"), 1)
 
+    def test_one_pruned_backup_per_upgrade(self):
+        m1 = [(1, "one", "CREATE TABLE t1(id);")]
+        m2 = [(2, "two", "CREATE TABLE t2(id);")]
+        bdir = os.path.join(self.dir, "backups")
+        self.assertIsNone(self.db.backup_before_upgrade([m1, m2]))  # fresh database: nothing to back up
+        self.db.migrate(m1, backup=False)
+        self.assertIsNone(self.db.backup_before_upgrade([m1]))  # nothing pending
+        self.assertFalse(os.path.exists(bdir))
+        os.makedirs(bdir)
+        for i in range(5):
+            open(os.path.join(bdir, f"sentinel-2020010{i}T000000Z-v1.db"), "wb").close()
+        p = self.db.backup_before_upgrade([m1, m2])
+        self.assertEqual(sorted(os.listdir(bdir)), sorted(["sentinel-20200103T000000Z-v1.db", "sentinel-20200104T000000Z-v1.db",
+                                                           os.path.basename(p)]))
+        self.assertEqual(self.db.migrate(m2, backup=False), [2])
+        self.assertEqual(len(os.listdir(bdir)), 3)
+
+    def test_close_all_never_closes_a_connection_in_use(self):
+        self.db.execute("CREATE TABLE t(x)")
+        inside, release, errors = threading.Event(), threading.Event(), []
+
+        def worker():
+            try:
+                with self.db.transaction() as c:
+                    c.execute("INSERT INTO t VALUES (1)")
+                    inside.set()
+                    release.wait(5)
+                    c.execute("INSERT INTO t VALUES (2)")
+                self.db.execute("INSERT INTO t VALUES (3)")  # reconnects transparently after close_all
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+            finally:
+                self.db.close_thread()
+
+        t = threading.Thread(target=worker)
+        t.start()
+        self.assertTrue(inside.wait(5))
+        self.db.close_all(timeout=0.05)  # the worker is mid-transaction: its connection is left to it
+        release.set()
+        t.join(5)
+        self.assertEqual(errors, [])
+        self.assertEqual(self.db.scalar("SELECT COUNT(*) FROM t"), 3)
+
+    def test_retry_locked_waits_out_a_short_lock(self):
+        db = Database(os.path.join(self.dir, "r.db"), busy_timeout_ms=50)
+        db.execute("CREATE TABLE t(x)")
+        ext = sqlite3.connect(db.path, isolation_level=None, check_same_thread=False)
+
+        def write():
+            with db.transaction() as c:
+                c.execute("INSERT INTO t VALUES (1)")
+        try:
+            ext.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(sqlite3.OperationalError):
+                db.retry_locked(write, budget_s=0.2)
+            timer = threading.Timer(0.4, ext.execute, ("COMMIT",))
+            timer.start()
+            db.retry_locked(write, budget_s=5)
+            timer.join()
+            self.assertEqual(db.scalar("SELECT COUNT(*) FROM t"), 1)
+            self.assertFalse(db.connect().in_transaction)  # a failed BEGIN/COMMIT never leaves a transaction open
+        finally:
+            ext.close()
+            db.close_all()
+
 
 class ConcurrencyTests(unittest.TestCase):
     def test_concurrent_writes_do_not_corrupt(self):

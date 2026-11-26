@@ -3,6 +3,7 @@
 ``Redactor.redact(obj)`` returns ``(redacted_copy, fields)`` where ``fields`` is the sorted list of JSON paths
 (``$.a.b[0]``) whose value changed. Placeholders are fixed strings so identical input gives identical output.
 """
+import ipaddress
 import os
 import re
 
@@ -11,27 +12,64 @@ PH = {"user": "<user>", "computer": "<computer>", "email": "<email>", "sid": "<s
 SECRET_KEY = re.compile(r"(?i)(?:^|[_.-])(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|authorization|cookie|"
                         r"credentials?|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|x-token)(?:$|[_.-])")
 
+_VALUE = r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)"  # one (optionally quoted) argument value
+# Words naming a secret, matched as a whole segment of a key (segments are separated by "_", "." or "-").
+_FLAG_WORD = r"(?:pass(?:word|wd|phrase)?|pwd|token|secret|api[-_]?key|apikey|key|auth|credentials?)"
+_KV_WORD = (r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|apikey|api[-_]?key|credentials?|accountkey|"
+            r"(?:access|private|account|signing|session|client|master|encryption|storage)[-_]?key)")
+_QUERY_WORD = (r"(?:token|auth|key|apikey|sig|signature|pass(?:word|wd)?|pwd|secret|code|credentials?|session|"
+               r"sessionid|sid|jwt|otp)")
+
 _SECRETS = [
-    # --password=x  -password x  /token:x
-    re.compile(r"(?i)((?:--?|/)(?:pass(?:word|wd)?|pwd|token|secret|api[-_]?key|apikey|access[-_]?token|client[-_]?secret|auth|key)(?:[=:]|\s+))(\"[^\"]*\"|'[^']*'|[^\s\"']+)"),
-    # password=x  token: x  (key/value in text)
-    re.compile(r"(?i)\b((?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|apikey|access[-_]?token|client[-_]?secret)\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s&\"',;]+)"),
-    re.compile(r"(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})"),
+    # --password=x  -password x  /token:x  --passphrase=x  --client-secret x  --api-key x  /auth:x  --gkey x
+    re.compile(r"(?i)((?<![\w-])(?:--?|/)[A-Za-z0-9_-]*?" + _FLAG_WORD + r"[A-Za-z0-9_-]*(?:[=:]|\s+))" + _VALUE),
+    # password=x  token: x  aws_secret_access_key=x  "refresh_token": "x"  (key/value in text)
+    re.compile(r"(?i)((?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*" + _KV_WORD + r"(?:[_.-][A-Za-z0-9]+)*[\"']?\s*[=:]\s*)"
+               r"(\"[^\"]*\"|'[^']*'|[^\s&\"',;]+)"),
+    re.compile(r"(?i)(\bbearer\s+)([^\s\"',;]{8,})"),
     re.compile(r"(?i)(\bbasic\s+)([A-Za-z0-9+/=]{8,})"),
     re.compile(r"(://[^/\s:@]+:)([^@\s/]+)(@)"),  # scheme://user:pass@host
-    re.compile(r"(?i)([?&](?:access_token|token|key|api_key|apikey|sig|signature|password|code)=)([^&#\s]+)"),
+    # ?token=  &auth=  ?refresh_token=  ?session_token=  ?X-Amz-Signature=  ?X-Amz-Credential=  ?sig=  ?code= ...
+    re.compile(r"(?i)([?&](?:[A-Za-z0-9]+[_.-])*" + _QUERY_WORD + r"(?:[_.-][A-Za-z0-9]+)*=)([^&#\s]+)"),
+    # curl -u user:pass  --user user:pass  --proxy-user user:pass
+    re.compile(r"(?i)((?<![\w-])(?:-u|-U|--user|--proxy-user)(?:\s+|=))(\"[^\"]*:[^\"]*\"|'[^']*:[^']*'|[^\s\"':]*:[^\s\"']+)"),
+    # sshpass -p pw  psexec ... -p pw
+    re.compile(r"(?i)(\b(?:sshpass|psexec(?:64)?|paexec)(?:\.exe)?\b[^\r\n]*?\s-p\s*)" + _VALUE),
+    # 7z x -ppw  rar -ppw  mysql -ppw
+    re.compile(r"(?i)(\b(?:7z|7za|7zr|rar|unrar|winrar|mysql|mysqldump|mysqladmin)(?:\.exe)?\b[^\r\n]*?\s-p)"
+               r"(\"[^\"]*\"|'[^']*'|[^\s\"'-][^\s\"']*)"),
 ]
 _BARE_SECRETS = [
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS access key ids
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),  # OpenAI/Anthropic style
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),  # GitHub
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),  # GitLab
+    re.compile(r"\bxox[a-z]-[A-Za-z0-9-]{10,}"),  # Slack
+    re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),  # Google API keys
+    re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{10,}"),  # Stripe secret/restricted keys
+    re.compile(r"\bwhsec_[0-9A-Za-z]{20,}"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bhf_[A-Za-z0-9]{30,}\b"),  # Hugging Face
+    re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),  # SendGrid
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
 ]
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SID = re.compile(r"\bS-1-5-21(?:-\d+){3,4}\b")
 _PROFILE = re.compile(r"(?i)([a-z]:[\\/]+users[\\/]+)(?!public\b|default\b|all users\b)([^\\/\s\"']+)")
+# Account names in arguments: /user:bob  /u:bob  --user=bob  --username bob  user=bob  login=bob
+_USER_ARG = re.compile(r"(?i)((?<![\w-])(?:/|--?)(?:user(?:name)?|u)[:=]|(?<![\w-])--?user(?:name)?\s+|"
+                       r"(?<![A-Za-z0-9])(?:user(?:name)?|login)=)(?!<)(\"[^\"]*\"|'[^']*'|[^\s\"',;&]+)")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_IPV6 = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4})(?:%[\w.-]+)?(?![\w:.])")
+
+
+def _private(a):
+    if a.is_unspecified:
+        return False
+    return a.is_private or a.is_link_local or a.is_loopback or (a.version == 6 and a.is_site_local)
 
 
 class Redactor:
@@ -62,23 +100,38 @@ class Redactor:
         for rx in _BARE_SECRETS:
             out = rx.sub(PH["secret"], out)
         out = _PROFILE.sub(lambda m: m.group(1) + PH["user"], out)
+        out = _USER_ARG.sub(lambda m: m.group(1) + PH["user"], out)
         for rx, ph in self._names:
             out = rx.sub(ph, out)
         out = _SID.sub(PH["sid"], out)
         if self.redact_emails:
             out = _EMAIL.sub(PH["email"], out)
         if self.redact_private_ips:
+            out = _IPV6.sub(self._ip6, out)
             out = _IPV4.sub(self._ip, out)
         return out, out != s
 
     @staticmethod
     def _ip(m):
-        import ipaddress
         try:
             a = ipaddress.ip_address(m.group(0))
         except ValueError:
             return m.group(0)
         return PH["ip"] if (a.is_private or a.is_link_local or a.is_loopback) else m.group(0)
+
+    @staticmethod
+    def _ip6(m):
+        """Private/ULA/link-local/site-local/loopback IPv6 (and IPv4-mapped private) addresses."""
+        s, tail = m.group(0), ""
+        cand = s
+        if cand.endswith(":") and not cand.endswith("::"):  # "fd00::1:" at the end of a phrase
+            cand, tail = cand[:-1], ":"
+        try:
+            a = ipaddress.IPv6Address(cand.split("%")[0])
+        except ValueError:
+            return s
+        v4 = a.ipv4_mapped
+        return PH["ip"] + tail if _private(v4 if v4 is not None else a) else s
 
     def redact(self, obj, path="$"):
         """Redact a JSON-like value. Returns ``(copy, sorted list of changed field paths)``."""

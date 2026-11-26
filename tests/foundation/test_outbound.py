@@ -1,4 +1,5 @@
 """Safe outbound transport with injected resolver/transport: nothing here touches the network."""
+import json
 import socket
 import unittest
 
@@ -126,6 +127,35 @@ class OutboundTests(unittest.TestCase):
         second = self.transport.sent[1]
         self.assertEqual((second.method, second.host), ("GET", "other.example.com"))
         self.assertEqual({k for k in second.headers if k != "Host"}, {"Accept"})  # only allowlisted headers follow
+
+    def test_other_port_is_another_origin_and_site_local_ipv6_blocked(self):
+        self.enable()
+        self.transport.responses = [(307, {"location": "https://api.example.com:8443/b"}, b"")]
+        with self.assertRaises(ApiError) as cm:
+            self.out.request("POST", "https://api.example.com/a", purpose="test", body=b"{}",
+                             headers={"Authorization": "Bearer abcdefgh123"})
+        self.assertEqual(cm.exception.details["reason"], "cross_host_redirect_with_body")
+        self.assertEqual(len(self.transport.sent), 1)
+        self.transport.sent.clear()
+        self.transport.responses = [(302, {"location": "https://api.example.com:8443/b"}, b""), (200, {}, b"ok")]
+        self.out.request("GET", "https://api.example.com/a", purpose="test",
+                         headers={"Authorization": "Bearer abcdefgh123", "Accept": "application/json"})
+        second = self.transport.sent[1]
+        self.assertEqual((second.port, {k for k in second.headers if k != "Host"}), (8443, {"Accept"}))
+        self.assertEqual(address_problem("fec0::1"), "private_address")
+        self.blocked("https://[fec0::1]/", "private_address")
+
+    def test_invalid_header_is_typed_and_never_echoed(self):
+        self.enable()
+        with self.assertRaises(ApiError) as cm:
+            self.out.request("GET", "https://api.example.com/", purpose="test", headers={"Authorization": "Bearer SECRET-1\r\nX: 1"})
+        self.assertEqual((cm.exception.code, cm.exception.details), ("upstream_error", {"error": "invalid_header", "header": "Authorization"}))
+        self.assertEqual(self.transport.sent, [])
+        self.transport.responses = [ValueError("Invalid header value b'Bearer SECRET-2'")]  # as http.client reports it
+        with self.assertRaises(ApiError) as cm:
+            self.out.request("GET", "https://api.example.com/", purpose="test", headers={"Authorization": "Bearer SECRET-2"})
+        self.assertEqual(cm.exception.code, "upstream_error")
+        self.assertNotIn("SECRET", cm.exception.message + json.dumps(cm.exception.to_dict()))
 
     def test_size_and_time_caps(self):
         self.enable()

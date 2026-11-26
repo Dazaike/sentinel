@@ -135,11 +135,14 @@ def build_app(config, packages=None, *, legacy=None, clock=None, resolver=None, 
     pkgs = _load_packages(DEFAULT_PACKAGES if packages is None else packages, status)
 
     db = Database.in_dir(config.data_dir)
-    db.migrate(foundation.MIGRATIONS)
+    # One consistent pre-upgrade copy per startup, only when an existing database has something pending (none on a
+    # fresh install); old copies are pruned to the newest few.
+    db.backup_before_upgrade([foundation.MIGRATIONS] + [migs for _, _, migs in pkgs])
+    db.migrate(foundation.MIGRATIONS, backup=False)
     migrated = []
     for name, mod, migs in pkgs:
         try:
-            db.migrate(migs)
+            db.migrate(migs, backup=False)
             migrated.append((name, mod))
         except Exception as e:  # noqa: BLE001
             log.warning("package %s migration failed: %s", name, e)

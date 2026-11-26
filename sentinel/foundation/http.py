@@ -12,8 +12,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, unquote_plus, urlsplit
 
+from .db import is_lock_error
 from .errors import ApiError, NotFound, ValidationFailed
 from .schema import check_schema, validate
 
@@ -242,9 +243,14 @@ class Api:
             self._dispatch(handler, rid)
         except ApiError as e:
             self._send_error(handler, e, rid)
-        except Exception:  # noqa: BLE001
-            log.exception("unhandled /api/v1 error (%s)", rid)
-            self._send_error(handler, ApiError("internal", "internal error"), rid)
+        except Exception as e:  # noqa: BLE001
+            if is_lock_error(e):  # write lock held past busy_timeout: retryable, nothing was changed
+                log.warning("database busy (%s)", rid)
+                err = ApiError("db_busy", "the database is busy; retry shortly", details={"retry_after_s": 1})
+                self._send_json(handler, err.status, err.envelope(rid), rid, {"Retry-After": "1"})
+            else:
+                log.exception("unhandled /api/v1 error (%s)", rid)
+                self._send_error(handler, ApiError("internal", "internal error"), rid)
         finally:
             try:
                 self.ctx.db.close_thread()
@@ -265,8 +271,19 @@ class Api:
         if sfs == "cross-site" and not (self.dev_origin and origin and origin.rstrip("/") == self.dev_origin):
             raise ApiError("forbidden_origin", "cross-site requests are not allowed")
 
+    def _token_in(self, raw):
+        """The token anywhere in the URL, raw or percent/``+``-encoded (up to three decoding rounds)."""
+        forms, cur = {raw}, raw
+        for _ in range(3):
+            nxt = unquote(cur)
+            forms.update((nxt, unquote_plus(cur)))
+            if nxt == cur:
+                break
+            cur = nxt
+        return any(self._token_str in f for f in forms)
+
     def _check_auth(self, h, query, raw):
-        if any(k.lower() in TOKEN_QUERY_KEYS for k in query) or self._token_str in raw:
+        if any(k.lower() in TOKEN_QUERY_KEYS for k in query) or self._token_in(raw):
             raise ApiError("token_in_url", "credentials must be sent in a header, never in the URL")
         supplied = h.headers.get("X-Token")
         if supplied is None:
@@ -294,7 +311,7 @@ class Api:
         h._v1_body_read = True
         try:
             body = json.loads(data.decode("utf-8"), parse_constant=_reject_constant) if data else {}
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # RecursionError: absurdly deep nesting
             raise ApiError("invalid_json", "request body is not valid JSON") from None
         if not isinstance(body, dict):
             raise ValidationFailed("request body must be a JSON object", [{"path": "$", "code": "type", "message": "expected object"}])
