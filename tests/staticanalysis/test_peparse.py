@@ -3,6 +3,7 @@ import random
 import struct
 import time
 import unittest
+import unittest.mock
 
 from sentinel.staticanalysis import peparse
 from sentinel.staticanalysis.peparse import PEError, analyze, entropy, extract_strings, parse_pe, sanitize
@@ -114,6 +115,35 @@ class MalformedTests(unittest.TestCase):
         self.assertTrue(any("beyond the end of the file" in a for a in pe["anomalies"]))
         self.assertTrue(any("implausibly large" in a for a in pe["anomalies"]))
         self.assertEqual(pe["overlay_size"], 0)
+
+    def test_overlapping_sections_scan_each_byte_once(self):
+        """QA-31: 96 headers mapping the same/overlapping raw ranges cost one pass over the covered bytes."""
+        rng = random.Random(7)
+        data = bytes(rng.randrange(256) for _ in range(64 * 1024))
+        spans = [(0, len(data))] * 40 + [(i * 997, len(data) - i * 13) for i in range(40)] + [(5, 5), (100, 50), (0, 1)]
+        got = peparse.span_entropies(data, spans)
+        self.assertEqual(got, [entropy(data, [s]) if s[1] > s[0] else None for s in spans])
+        scanned = [0]
+        real = peparse._histogram
+
+        def counting(mv, a, b):
+            scanned[0] += b - a
+            return real(mv, a, b)
+        with unittest.mock.patch.object(peparse, "_histogram", counting):
+            peparse.span_entropies(data, spans)
+        self.assertLessEqual(scanned[0], len(data))
+        buf = bytearray(pegen.build_pe()) + bytearray(256 * 1024)
+        st = pegen.section_table_offset()
+        struct.pack_into("<H", buf, pegen.NSEC_OFF, 96)
+        for i in range(96):
+            struct.pack_into("<8sIIIIIIHHI", buf, st + 40 * i, b".s%02d" % i, len(buf), 0x1000 * (i + 1), len(buf), 0, 0, 0,
+                             0, 0, 0x60000020)
+        scanned[0] = 0
+        with unittest.mock.patch.object(peparse, "_histogram", counting):
+            doc = analyze(bytes(buf))
+        self.assertEqual(len(doc["pe"]["sections"]), 96)
+        self.assertEqual({s["entropy"] for s in doc["pe"]["sections"]}, {doc["file"]["entropy"]})
+        self.assertLessEqual(scanned[0], 2 * len(buf))  # file entropy + one pass for all sections
 
     def test_huge_data_directory_count(self):
         data = pegen.patch(self.good, pegen.OPT_OFF + 92, struct.pack("<I", 0xFFFFFFFF))

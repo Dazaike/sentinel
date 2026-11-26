@@ -326,13 +326,21 @@ class Decompiler:
             raise NotFound("decompilation")
         return row
 
-    def out(self, row):
+    def artifact_identity(self, row):
+        """``{sha256, artifact_status, limitations}`` of a decompilation row: when the artifact changed since the run,
+        one limitation says the data describes the previously registered bytes (QA-34)."""
         art = self.ctx.artifacts.get(row["artifact_id"])
-        lims = loads(row["limitations"], [])
-        if art["status"] != "valid" or art["sha256"] != row["sha256"]:
-            lims = [f"The artifact is now {art['status']}; this result describes the bytes registered as {row['sha256']}."] + lims
+        stale = art["status"] != "valid" or art["sha256"] != row["sha256"]
+        return {"sha256": row["sha256"], "artifact_status": art["status"],
+                "limitations": [f"The artifact is now {art['status']}; this result describes the bytes registered as "
+                                f"{row['sha256']}."] if stale else []}
+
+    def out(self, row):
+        ident = self.artifact_identity(row)
+        lims = ident["limitations"] + loads(row["limitations"], [])
         return {"schema_version": row["schema_version"], "id": row["id"], "artifact_id": row["artifact_id"],
-                "sha256": row["sha256"], "status": row["status"], "cached": bool(row["cached"]), "data_id": row["data_id"],
+                "sha256": row["sha256"], "artifact_status": ident["artifact_status"], "status": row["status"],
+                "cached": bool(row["cached"]), "data_id": row["data_id"],
                 "tool": {"id": row["tool"], "version": row["tool_version"], "pin_digest": row["tool_digest"],
                          "script_sha256": row["script_sha256"]},
                 "settings": loads(row["settings"], {}), "program": loads(row["program"]),
@@ -387,12 +395,15 @@ class Decompiler:
         if not r:
             raise NotFound("function")
         out = self._fn(r, detail=True)
+        ident = self.artifact_identity(dec)
         out.update({"pseudocode": r["pseudocode"], "pseudocode_truncated": bool(r["pseudocode_truncated"]),
                     "calls": self._names(dec["data_id"], loads(r["calls"], [])[:500]),
                     "called_by": self._names(dec["data_id"], loads(r["called_by"], [])[:500]),
                     "strings": loads(r["strings"], []), "decompilation_id": dec["id"], "status": dec["status"],
-                    "limitations": list(BASE_LIMITATIONS) + ([] if dec["status"] == "completed" else
-                                                             [f"The decompilation is {dec['status']}; call lists may be incomplete."])})
+                    "sha256": ident["sha256"], "artifact_status": ident["artifact_status"],
+                    "limitations": ident["limitations"] + list(BASE_LIMITATIONS) + (
+                        [] if dec["status"] == "completed" else
+                        [f"The decompilation is {dec['status']}; call lists may be incomplete."])})
         return out
 
     def all_functions(self, data_id):
