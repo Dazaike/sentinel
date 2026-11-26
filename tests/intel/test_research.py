@@ -3,8 +3,8 @@ import json
 import unittest
 from urllib.parse import parse_qs
 
-from tests.intel.support import (AUTH_HEADER, HOST_OF, HOSTS, KEYS, PUBLIC, SHA, SHA2, IntelTestCase, abuseipdb, js, vt_file,
-                                 vt_ip, vt_not_found)
+from tests.intel.support import (AUTH_HEADER, HOST_OF, HOSTS, KEYS, PUBLIC, SHA, SHA2, IntelTestCase, abuseipdb, gemini, js,
+                                 vt_file, vt_ip, vt_not_found)
 
 H = [{"type": "sha256", "value": SHA}]
 AUTORUNS_COLS = ["Entry", "Category", "Entry Location", "Signer", "VT detection", "Image Path", "Launch String", "SHA-256"]
@@ -29,7 +29,8 @@ class IdleAndConfigTests(IntelTestCase):
         self.assertEqual(vt["ttl_s"], 21600)
         self.assertTrue(vt["terms_note"])
         self.assertTrue(items["autoruns_vt"]["configured"])
-        self.assertFalse(items["general_search"]["available"])
+        self.assertFalse(items["general_search"]["configured"])
+        self.assertEqual(items["general_search"]["endpoint_host"], "generativelanguage.googleapis.com")
         r = self.ok(self.c.post("/intelligence/providers/virustotal/config", {"enabled": True, "api_key": KEYS["virustotal"]}))
         self.assertEqual((r["enabled"], r["has_credential"], r["configured"]), (True, True, True))
         self.assertNotIn(KEYS["virustotal"], json.dumps(r))
@@ -42,7 +43,7 @@ class IdleAndConfigTests(IntelTestCase):
         r = self.ok(self.c.post("/intelligence/providers/virustotal/config", {"clear_api_key": True}))
         self.assertFalse(r["has_credential"])
         feats = self.ok(self.c.get("/features"))["features"]
-        self.assertFalse(feats["intel.general_search"]["available"])
+        self.assertFalse(feats["intel.provider.general_search"]["enabled"])
         self.assertFalse(feats["intel.binary_upload"]["available"])
         self.assertFalse(feats["intel.lookup"]["enabled"])
 
@@ -400,12 +401,13 @@ class ApprovalTests(IntelTestCase):
 
 class SecretsTests(IntelTestCase):
     def test_keys_only_in_their_own_auth_header(self):
-        self.configure(*KEYS)
+        providers = [p for p in KEYS if p != "general_search"]
+        self.configure(*providers)
         self.enable_outbound()
         self.transport.responses = [vt_file(), js({"query_status": "hash_not_found"}), vt_ip(),
                                     js({"query_status": "no_results"}), abuseipdb()]
         inv = self.investigation()
-        res = self.research(H + [{"type": "ip", "value": PUBLIC}], list(KEYS), inv=inv)
+        res = self.research(H + [{"type": "ip", "value": PUBLIC}], providers, inv=inv)
         self.assertEqual(len(self.transport.sent), 5)
         for s in self.transport.sent:
             pid = next(p for p, h in HOST_OF.items() if h == s.host)
@@ -460,11 +462,27 @@ class EvidenceAndCitationTests(IntelTestCase):
             self.assertIn(it["evidence_id"], {e["id"] for e in evs})
         self.assertEqual(self.c.get("/intelligence/sources/src_0123456789abcdef0123456789ab").status, 404)
 
-    def test_general_research_reported_unsupported(self):
-        res = self.research([{"type": "text", "value": "Contoso Updater 4.2 release notes"}], ["virustotal"], approve=False)
+    def test_web_search_text_query(self):
+        self.configure("general_search")
+        self.enable_outbound()
+        self.transport.responses = [gemini()]
+        res = self.research([{"type": "text", "value": "serein.exe"}], ["general_search"])
         it = self.item(res, "general_search")
-        self.assertEqual((it["status"], it["source_ids"], it["summary"]), ("unsupported", [], {}))
-        self.assertEqual((self.transport.sent, self.resolver.calls), ([], []))
+        self.assertEqual((it["status"], it["assessment"]), ("ok", "unknown"))
+        self.assertTrue(it["summary"]["grounded"])
+        self.assertEqual(it["summary"]["cited_sites"], ["github.com", "serein.cc"])
+        sent = self.transport.sent[0]
+        self.assertEqual(sent.headers["x-goog-api-key"], KEYS["general_search"])
+        self.assertIn("serein.exe", sent.body.decode())
+        self.assertNotIn(KEYS["general_search"], self.all_text())
+        src = self.ok(self.c.get(f"/intelligence/sources/{it['source_ids'][0]}"))
+        self.assertEqual((src["trust_class"], src["url"]), ("external_claim", None))
+
+    def test_web_search_refuses_private_text(self):
+        for bad in (r"C:\\Users\\alice\\app\\serein.exe", "serein.exe on 192.168.1.5", "mail alice@example.com"):
+            r = self.c.post("/analysis/research", {"indicators": [{"type": "text", "value": bad}], "providers": ["general_search"]})
+            self.assertEqual(r.status, 422, bad)
+        self.assertEqual(self.transport.sent, [])
 
     def test_autoruns_without_scan(self):
         res = self.research(H, ["autoruns_vt"], approve=False)

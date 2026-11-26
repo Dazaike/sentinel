@@ -1,25 +1,28 @@
 /**
- * Sandbox lab (docs/api/sandbox.md): read-only backend detection, execution status and release blockers, fail-closed
- * preflight for a registered artifact, and sessions. Execution is disabled in this release; this view never claims that
- * any backend contains a sample.
+ * Sandbox lab (docs/api/sandbox.md): a setup checklist (installed → engine running → safe box ready → you accept the
+ * limits), a three-step run flow (choose a file → check and run → results in plain language) and, behind "Advanced",
+ * the backends, the status panel and earlier runs. Sandboxie shares the host kernel: nothing here claims VM-grade isolation.
  */
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { RefreshIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table"
-import { headerClass, Icon, PageTitle, PlainHead, rowClass, SectionTitle } from "@/components/common"
-import { DL, ErrorNotice, Field, Limitations, Loading, Muted, nativeSelectClass, Pager, Tag, Unavailable } from "@/features/shared/kit"
-import { useAction, useV1Query } from "@/features/shared/useV1"
+import { headerClass, Icon, PageTitle, PlainHead, rowClass } from "@/components/common"
+import { DL, ErrorNotice, Limitations, Loading, Muted, nativeSelectClass, Pager, Tag, Unavailable } from "@/features/shared/kit"
+import { useV1Query } from "@/features/shared/useV1"
 import { fmtTime } from "@/lib/format"
-import { createPreflight, createSandboxSession, getSandboxStatus, listSandboxBackends, listSandboxSessions } from "@/lib/v1/api"
-import { SESSION_STATES, type Preflight, type SandboxBackend, type SandboxCheck, type SandboxStatus } from "@/lib/v1/types"
+import { getSandboxStatus, listSandboxBackends, listSandboxSessions } from "@/lib/v1/api"
+import { SESSION_STATES, type SandboxBackend, type SandboxCheck, type SandboxStatus } from "@/lib/v1/types"
+import { RunFlow } from "./RunFlow"
 import { CoverageGrid, SessionDetail, SessionStateTag } from "./session"
+import { FADE_IN, SetupCard, useSandboxFixes } from "./setup"
 
 const BACKEND_STATUS: Record<SandboxBackend["status"], string> = {
   unavailable: "not installed",
-  detected_unverified: "detected, containment not verified",
-  verified: "verified by every code-level gate",
+  not_supported: "detected, but running files is not supported yet",
+  needs_setup: "needs setup",
+  disabled: "turned off by the owner's policy",
+  ready: "ready to run files",
 }
 
 const ISOLATION: Record<string, string> = {
@@ -58,15 +61,15 @@ export function ChecksTable({ checks, label }: { checks: SandboxCheck[]; label: 
   )
 }
 
-/** Execution availability, containment, network modes and release blockers, all as the server states them. */
+/** Whether files can run right now, the network modes and the limits, all as the server states them. */
 export function StatusPanel({ s }: { s: SandboxStatus }) {
   return (
     <div className="grid gap-2">
-      {!s.execution.available && <Unavailable title="Sample execution is unavailable" reason={s.execution.reason ?? "The server reports execution as unavailable."} />}
+      {!s.execution.available && <Unavailable title="Sample execution is unavailable" reason={s.execution.reason ?? "The server reports that files cannot run yet."} />}
       <DL
         labelWidth="w-40"
         rows={[
-          ["Containment", s.containment_verified ? "the server reports it verified" : "not verified"],
+          ["Can run files", s.execution.available ? "yes" : "not yet (see the setup checklist)"],
           ["Network policy", s.network_policy],
           ["Simulated internet", s.simulated_internet ? (s.simulated_internet.available ? "available" : `unavailable: ${s.simulated_internet.reason ?? ""}`) : "not reported"],
           ["Public internet", s.public_internet ? (s.public_internet.available ? "available" : `unavailable: ${s.public_internet.reason ?? ""}`) : "not reported"],
@@ -74,19 +77,7 @@ export function StatusPanel({ s }: { s: SandboxStatus }) {
           ["Sessions", `${s.sessions.active} active${s.sessions.unreconciled.length ? ` · ${s.sessions.unreconciled.length} need reconciliation` : ""}`],
         ]}
       />
-      {s.release_blockers.length > 0 && (
-        <details open>
-          <summary className="cursor-pointer text-xs font-medium">Release blockers ({s.release_blockers.length} open)</summary>
-          <ul className="mt-1 grid gap-1 text-xs">
-            {s.release_blockers.map((b) => (
-              <li key={b.id}>
-                <span className="font-mono">{b.id}</span> {b.title}
-                {b.detail && <div className="text-muted-foreground">{b.detail}</div>}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <Limitations items={s.limitations} />
     </div>
   )
 }
@@ -96,14 +87,14 @@ export function BackendCard({ b }: { b: SandboxBackend }) {
     <li className="grid gap-1.5 rounded-lg border px-3 py-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{b.name}</span>
-        <Tag tone={b.status === "unavailable" ? undefined : "med"}>{BACKEND_STATUS[b.status]}</Tag>
+        <Tag tone={b.status === "ready" ? "ok" : b.status === "unavailable" ? undefined : "med"}>{BACKEND_STATUS[b.status]}</Tag>
         {b.version && <span className="font-mono text-muted-foreground">{b.version}</span>}
         {!b.production && <Tag>tests only</Tag>}
       </div>
       <DL
         rows={[
           ["Isolation", ISOLATION[b.isolation_model] ?? b.isolation_model],
-          ["Execution", b.execution_enabled ? "enabled by the server" : `disabled${b.execution_blocker ? `: ${b.execution_blocker}` : ""}`],
+          ["Running files", b.execution_enabled ? "ready" : `not now${b.execution_blocker ? `: ${b.execution_blocker}` : ""}`],
           ["Network", b.network_policy],
           ["Telemetry", <CoverageGrid key="c" coverage={b.coverage} />],
         ]}
@@ -111,99 +102,6 @@ export function BackendCard({ b }: { b: SandboxBackend }) {
       {b.checks.length > 0 && <ChecksTable checks={b.checks} label={`${b.name} detection checks`} />}
       <Limitations items={b.limitations} />
     </li>
-  )
-}
-
-function PreflightPanel({ backends, status, onSession }: { backends: SandboxBackend[]; status: SandboxStatus | null; onSession: (id: string) => void }) {
-  const [artifactId, setArtifactId] = useState("")
-  const [backendId, setBackendId] = useState("")
-  const [pf, setPf] = useState<Preflight | null>(null)
-  const [duration, setDuration] = useState("120")
-  const [investigationId, setInvestigationId] = useState("")
-  const act = useAction()
-  const installed = backends.filter((b) => b.installed)
-  const backend = backendId || installed[0]?.id || ""
-  const min = status?.limits.min_duration_s ?? 10
-  const max = status?.limits.max_duration_s ?? 600
-  const d = Number(duration)
-  const durationOk = Number.isInteger(d) && d >= min && d <= max
-  return (
-    <div className="grid gap-2">
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void act.run(async () => setPf((await createPreflight(backend, artifactId.trim())).preflight))
-        }}
-      >
-        <Field label="Registered artifact id" hint="From the Static tab of an investigation (art_…).">
-          {(id) => <Input id={id} value={artifactId} onChange={(e) => setArtifactId(e.target.value)} className="w-72 font-mono" placeholder="art_…" spellCheck={false} />}
-        </Field>
-        <Field label="Backend">
-          {(id) => (
-            <select id={id} className={nativeSelectClass} value={backend} onChange={(e) => setBackendId(e.target.value)} disabled={!installed.length}>
-              {installed.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </Field>
-        <Button type="submit" variant="outline" disabled={!artifactId.trim() || !backend || act.busy}>
-          Run preflight
-        </Button>
-      </form>
-      {!installed.length && <Muted>No sandbox backend is installed, so no preflight can run.</Muted>}
-      <p className="text-[11px] text-muted-foreground">Preflight only reads state: it re-hashes the file and checks the backend. Every check is critical; anything not passing blocks.</p>
-      {act.error && <ErrorNotice error={act.error} />}
-      {pf && (
-        <section aria-label="Preflight" className="grid gap-2 rounded-lg border px-3 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">Preflight</span>
-            <Tag tone={pf.result === "ready" ? "ok" : "high"}>{pf.result}</Tag>
-            <span className="text-muted-foreground">expires {fmtTime(pf.expires_at)}</span>
-          </div>
-          <ChecksTable checks={pf.checks} label="Preflight checks" />
-          {pf.blockers.length > 0 && (
-            <ul className="list-disc pl-5 text-muted-foreground">
-              {pf.blockers.map((b, i) => (
-                <li key={i}>{b}</li>
-              ))}
-            </ul>
-          )}
-          <Limitations items={pf.limitations} />
-          <form
-            className="flex flex-wrap items-end gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void act.run(async () => {
-                const s = await createSandboxSession({
-                  preflight_id: pf.id,
-                  duration_s: d,
-                  network: "off",
-                  timeout_behavior: "stop_session",
-                  investigation_id: investigationId.trim() || undefined,
-                })
-                onSession(s.id)
-              })
-            }}
-          >
-            <Field label={`Duration (${min}–${max} s)`}>
-              {(id) => <Input id={id} inputMode="numeric" value={duration} onChange={(e) => setDuration(e.target.value)} className="w-24 font-mono" />}
-            </Field>
-            <Field label="Investigation id (optional)">
-              {(id) => <Input id={id} value={investigationId} onChange={(e) => setInvestigationId(e.target.value)} className="w-64 font-mono" placeholder="inv_…" spellCheck={false} />}
-            </Field>
-            <span className="pb-1.5 text-[11px] text-muted-foreground">Network: off (no other mode exists)</span>
-            <Button type="submit" variant="outline" disabled={pf.result !== "ready" || !durationOk || act.busy}>
-              Create session
-            </Button>
-          </form>
-          {pf.result !== "ready" && <p className="text-[11px] text-med">A blocked preflight cannot back a session.</p>}
-        </section>
-      )}
-    </div>
   )
 }
 
@@ -279,7 +177,7 @@ function SessionsPanel({ status, selected, onSelect }: { status: SandboxStatus |
               </TableBody>
             </Table>
           ) : (
-            <Muted>No sessions.</Muted>
+            <Muted>No runs yet.</Muted>
           )}
           <Pager offset={offset} limit={PAGE} total={r.data.page.total} count={r.data.items.length} onOffset={setOffset} label="sessions" />
         </>
@@ -289,56 +187,94 @@ function SessionsPanel({ status, selected, onSelect }: { status: SandboxStatus |
   )
 }
 
-export default function SandboxView() {
+/** Short answer to "what is this?" for someone who has never used a sandbox. */
+function Explainer({ limitations }: { limitations: readonly string[] }) {
+  return (
+    <section aria-labelledby="sbx-what" className={`grid gap-1.5 rounded-lg border bg-muted/30 px-3 py-2.5 text-xs ${FADE_IN}`}>
+      <h2 id="sbx-what" className="text-sm font-medium">
+        What is the sandbox lab?
+      </h2>
+      <p>
+        It runs a file inside a sealed box on this PC and writes down what the file does: the programs it starts and the files it creates, changes or deletes. The box has no network, cannot read your
+        documents or saved passwords, and the run stops by itself after the time you pick. Nothing runs until you click, and your original file is never the one that runs.
+      </p>
+      <details>
+        <summary className="cursor-pointer text-muted-foreground">What it cannot do</summary>
+        <div className="mt-1">
+          <Limitations items={limitations} />
+        </div>
+      </details>
+    </section>
+  )
+}
+
+export default function SandboxView({ initialArtifactId = null }: { initialArtifactId?: string | null }) {
   const status = useV1Query("sbx-status", (signal) => getSandboxStatus({ signal }))
   const backends = useV1Query("sbx-backends", (signal) => listSandboxBackends({ signal }))
   const [selected, setSelected] = useState<string | null>(null)
+  const reloadStatus = status.reload
+  const reloadBackends = backends.reload
+  const reloadAll = useCallback(() => {
+    reloadStatus()
+    reloadBackends()
+  }, [reloadStatus, reloadBackends])
+  const fixes = useSandboxFixes(reloadAll)
+  const ready = status.data?.setup?.ready === true
+  // the checklist follows the real state: if the engine is started elsewhere, the page notices
+  useEffect(() => {
+    if (ready) return
+    const t = setInterval(() => {
+      if (!document.hidden) reloadStatus()
+    }, 5000)
+    return () => clearInterval(t)
+  }, [ready, reloadStatus])
   const missing = status.error?.status === 404 || backends.error?.status === 404
   return (
     <div className="h-full overflow-auto px-6 pt-5 pb-10">
-      <PageTitle title="Sandbox lab">
-        Read-only sandbox detection and fail-closed preflight checks. Sample execution is disabled in this release; nothing on this page runs a file.
-      </PageTitle>
+      <PageTitle title="Sandbox lab">Run a file in a sealed box and see what it does. The network is always off, and nothing runs until you click.</PageTitle>
       {missing ? (
         <Unavailable title="The sandbox lab is not available" reason="The sandbox package is not installed in this Sentinel build." />
       ) : (
-        <>
-          <section aria-labelledby="sbx-status">
-            <SectionTitle>
-              <span id="sbx-status">Status</span>
-            </SectionTitle>
-            {status.error && <ErrorNotice error={status.error} onRetry={status.reload} />}
-            {status.loading && !status.data && <Loading />}
-            {status.data && <StatusPanel s={status.data} />}
-          </section>
-          <section aria-labelledby="sbx-backends">
-            <SectionTitle>
-              <span id="sbx-backends">Backends</span>
-            </SectionTitle>
-            {backends.error && <ErrorNotice error={backends.error} onRetry={backends.reload} />}
-            {backends.loading && !backends.data && <Loading />}
-            {backends.data && (
-              <ul className="grid gap-2 xl:grid-cols-2">
-                {backends.data.items.map((b) => (
-                  <BackendCard key={b.id} b={b} />
-                ))}
-              </ul>
-            )}
-          </section>
-          <section aria-labelledby="sbx-preflight">
-            <SectionTitle>
-              <span id="sbx-preflight">Preflight</span>
-            </SectionTitle>
-            <PreflightPanel backends={backends.data?.items ?? []} status={status.data} onSession={setSelected} />
-          </section>
-          <section aria-labelledby="sbx-sessions">
-            <SectionTitle>
-              <span id="sbx-sessions">Sessions</span>
-            </SectionTitle>
-            <SessionsPanel status={status.data} selected={selected} onSelect={setSelected} />
-          </section>
-        </>
+        <div className="grid max-w-4xl gap-4">
+          <Explainer limitations={status.data?.limitations ?? []} />
+          {status.error && <ErrorNotice error={status.error} onRetry={status.reload} />}
+          {status.loading && !status.data && <Loading />}
+          {status.data && <SetupCard status={status.data} onChanged={reloadAll} fixes={fixes} />}
+          <RunFlow status={status.data} fixes={fixes} initialArtifactId={initialArtifactId} onStatusChanged={reloadAll} onSession={setSelected} />
+          <details className="rounded-lg border px-3 py-2.5 text-xs">
+            <summary className="cursor-pointer text-sm font-medium">Advanced: status, backends and earlier runs</summary>
+            <div className="mt-3 grid gap-4">
+              <section aria-labelledby="sbx-status">
+                <h3 id="sbx-status" className="mb-1.5 font-medium">
+                  Status
+                </h3>
+                {status.data && <StatusPanel s={status.data} />}
+              </section>
+              <section aria-labelledby="sbx-backends">
+                <h3 id="sbx-backends" className="mb-1.5 font-medium">
+                  Backends
+                </h3>
+                {backends.error && <ErrorNotice error={backends.error} onRetry={backends.reload} />}
+                {backends.loading && !backends.data && <Loading />}
+                {backends.data && (
+                  <ul className="grid gap-2 xl:grid-cols-2">
+                    {backends.data.items.map((b) => (
+                      <BackendCard key={b.id} b={b} />
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section aria-labelledby="sbx-sessions">
+                <h3 id="sbx-sessions" className="mb-1.5 font-medium">
+                  Earlier runs
+                </h3>
+                <SessionsPanel status={status.data} selected={selected} onSelect={setSelected} />
+              </section>
+            </div>
+          </details>
+        </div>
       )}
+      {fixes.dialog}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-"""Sentinel v1 AI package (Agent 2): provider-independent AI explain, evidence-scoped chat, compare models,
+"""Sentinel v1 AI package (Agent 2): provider-independent AI explain, evidence-scoped chat, reasoning levels,
 estimates/budgets, cache and usage. OpenAI-compatible adapter only. See docs/api/ai.md.
 
 The AI is a second opinion: it reads investigation evidence, writes analyses plus ``ai.interpretation`` evidence,

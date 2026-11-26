@@ -241,7 +241,7 @@ describe("sandbox Start control", () => {
     )
     assertInert(m)
     expect(m).toContain("Sample execution is unavailable")
-    expect(m).toContain("not verified")
+    expect(m).toContain("needs setup")
     expect(m).toContain("not VM-equivalent")
     expect(m).not.toMatch(/\bcontained\b|containment verified/i)
   })

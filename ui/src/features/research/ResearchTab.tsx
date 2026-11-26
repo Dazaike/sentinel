@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { FileSearchIcon, LinkSquare02Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table"
 import { headerClass, Icon, PlainHead, ToggleLabel } from "@/components/common"
@@ -221,7 +222,10 @@ export function IntelPreviewView({ need }: { need: IntelApprovalNeeded }) {
 export function ResearchTab({ investigationId, evidence, onChanged }: { investigationId: string; evidence: Evidence[]; onChanged: () => void }) {
   const providers = useV1Query("intel-providers", (signal) => listIntelProviders({ signal }))
   const settings = useV1Query("settings", (signal) => getSettings({ signal }))
-  const indicators = useMemo(() => extractIndicators(evidence.filter((e) => !e.superseded_by)), [evidence])
+  const found = useMemo(() => extractIndicators(evidence.filter((e) => !e.superseded_by)), [evidence])
+  const [queries, setQueries] = useState<string[]>([])
+  const [draft, setDraft] = useState("")
+  const indicators = useMemo<Indicator[]>(() => [...found, ...queries.map((value) => ({ type: "text" as const, value }))], [found, queries])
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [force, setForce] = useState(false)
@@ -283,6 +287,14 @@ export function ResearchTab({ investigationId, evidence, onChanged }: { investig
     onChanged()
   }
 
+  const addQuery = () => {
+    const value = draft.trim().split(/\s+/).join(" ")
+    if (!value) return
+    setQueries((q) => (q.includes(value) ? q : [...q, value]))
+    setPicked((p) => new Set(p).add(key({ type: "text", value })))
+    setDraft("")
+  }
+
   return (
     <div className="grid gap-3">
       {settings.data && !outbound && (
@@ -309,6 +321,21 @@ export function ResearchTab({ investigationId, evidence, onChanged }: { investig
           </ul>
         )}
         <p className="mt-1 text-[11px] text-muted-foreground">Paths, command lines, user names and private addresses are never offered for lookup.</p>
+        <form
+          className="mt-2 flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            addQuery()
+          }}
+        >
+          <Input aria-label="Web search text" className="w-72" maxLength={200} autoComplete="off" spellCheck={false} placeholder="Product or file name, e.g. serein.exe" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <Button type="submit" variant="outline" size="sm" disabled={!draft.trim()}>
+            Add web search
+          </Button>
+        </form>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          Web search sends only this text (never paths or evidence) to the “Web search (Gemini)” provider, which must be enabled in Settings, and needs your approval. The answer is a model summary of web pages, not a verdict.
+        </p>
       </section>
       <section aria-label="Providers">
         <div className="mb-1.5 text-xs font-medium">Providers</div>

@@ -1,6 +1,6 @@
 # Agent 3 — Threat intelligence and cited research: handoff
 
-Branch `agent/03-intel`, worktree `C:/Users/user/sentinel-wt/a03`, based on the Wave 1 base (`53b9587`).
+Branch `agent/03-intel`, worktree `<worktrees>/a03`, based on the Wave 1 base (`53b9587`).
 Published interface: `docs/api/intel.md`.
 
 ## Scope completed

@@ -73,6 +73,9 @@ class ServerLegacyBridge:
         return {"text_rules": list(s.RULES), "sev": dict(s.SEV),
                 "functions": {name: getattr(s, name) for name in self.FUNCTIONS if hasattr(s, name)}}
 
+    def mcp_selftest(self, tool, args):
+        return self._s.mcp_selftest(tool, args)
+
     def server_info(self):
         s = self._s
         return {"port": s.PORT, "elevated": bool(s.ELEVATED), "modules": self.module_ids()}

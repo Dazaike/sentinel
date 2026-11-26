@@ -48,6 +48,22 @@ class Request:
     def wants_sse(self):
         return "text/event-stream" in (self.headers.get("Accept") or "")
 
+    def stream_body(self, fp, chunk=1 << 20):
+        """Raw routes only: copy the request body into ``fp`` (a binary file object) in chunks and return its length.
+        Content-Type and Content-Length were validated before the handler ran."""
+        n = getattr(self.handler, "_v1_raw_len", None)
+        if n is None:
+            raise ApiError("internal", "stream_body is only available on raw routes")
+        left = n
+        while left > 0:
+            data = self.handler.rfile.read(min(left, chunk))
+            if not data:
+                raise ApiError("bad_request", "request body ended before Content-Length bytes were received")
+            fp.write(data)
+            left -= len(data)
+        self.handler._v1_body_read = True
+        return n
+
 
 @dataclass
 class Response:
@@ -118,13 +134,14 @@ class Route:
     schema: Optional[dict]
     max_body: int
     owner: str
+    raw: bool = False
 
 
 class Router:
     def __init__(self):
         self._routes = []
 
-    def add(self, method, path, handler, *, name, schema=None, max_body=MAX_BODY, owner="foundation"):
+    def add(self, method, path, handler, *, name, schema=None, max_body=MAX_BODY, owner="foundation", raw=False):
         """Register ``handler(req: Request) -> dict | Response | SSEResponse`` for ``path`` like ``/jobs/:id``."""
         method = method.upper()
         if method not in ("GET", "POST"):
@@ -139,7 +156,9 @@ class Router:
                 raise ValueError(f"route {method} {path} conflicts with {r.method} {r.pattern} ({r.owner})")
             if r.name == name:
                 raise ValueError(f"route name {name!r} already used")
-        self._routes.append(Route(method, path, segs, handler, name, schema, max_body, owner))
+        if raw and method != "POST":
+            raise ValueError("raw (binary) routes must be POST")
+        self._routes.append(Route(method, path, segs, handler, name, schema, max_body, owner, raw))
 
     def get(self, path, handler, **kw):
         self.add("GET", path, handler, **kw)
@@ -293,6 +312,27 @@ class Api:
         if not supplied or not hmac.compare_digest(supplied.encode("utf-8", "replace"), self._token):
             raise ApiError("unauthorized", "missing or invalid API token")
 
+    @staticmethod
+    def _check_raw(h, route):
+        """Headers of a binary upload: octet-stream, Content-Length within the route cap, no chunking. The handler
+        streams the body itself with ``Request.stream_body``."""
+        if (h.headers.get("Transfer-Encoding") or "").strip():
+            raise ApiError("length_required", "chunked request bodies are not accepted")
+        ctype = (h.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/octet-stream":
+            raise ApiError("unsupported_media_type", "Content-Type must be application/octet-stream")
+        raw_len = h.headers.get("Content-Length")
+        if raw_len is None:
+            raise ApiError("length_required", "Content-Length is required")
+        if not re.fullmatch(r"\d{1,12}", raw_len.strip()):
+            raise ApiError("bad_request", "invalid Content-Length")
+        n = int(raw_len)
+        if n < 1:
+            raise ApiError("bad_request", "empty upload")
+        if n > route.max_body:
+            raise ApiError("payload_too_large", f"upload exceeds {route.max_body} bytes", details={"max_bytes": route.max_body})
+        h._v1_raw_len = n
+
     def _read_body(self, h, route):
         if (h.headers.get("Transfer-Encoding") or "").strip():
             raise ApiError("length_required", "chunked request bodies are not accepted")
@@ -331,7 +371,13 @@ class Api:
             raise ApiError("method_not_allowed", "method not allowed")
         sub = u.path[len(PREFIX):] or "/"
         route, params = self.router.match(method, sub)
-        body = self._read_body(h, route) if method == "POST" else None
+        if method != "POST":
+            body = None
+        elif route.raw:
+            self._check_raw(h, route)
+            body = None
+        else:
+            body = self._read_body(h, route)
         req = Request(method, sub, params, query, h.headers, body, rid, route.name, self.ctx, h)
         out = route.handler(req)
         if isinstance(out, SSEResponse):

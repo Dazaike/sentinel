@@ -42,7 +42,7 @@ Every result below comes from a command run in this worktree. Anything inferred 
 
 ## 3. Commands and results
 
-All commands were run with cwd `C:/Users/user/sentinel-wt/a10`.
+All commands were run with cwd `<worktrees>/a10`.
 
 | # | Command | Result |
 |---|---|---|
@@ -94,13 +94,13 @@ Performance numbers printed by this run:
 
 ### 3.3 Phase 2 (UI) commands and results
 
-Run with cwd `C:/Users/user/sentinel-wt/a10/ui` (U8 and U9 from the worktree root). The build output went to a temp directory outside the repo.
+Run with cwd `<worktrees>/a10/ui` (U8 and U9 from the worktree root). The build output went to a temp directory outside the repo.
 
 | # | Command | Result |
 |---|---|---|
 | U1 | `./node_modules/.bin/tsc.exe -b` (before and after adding the QA test) | no output, exit 0 |
 | U2 | `./node_modules/.bin/oxlint.exe` | exit 0, **10 warnings, 0 errors**, all in pre-existing files (`components/ui/button.tsx`, `badge.tsx`, `views/Overview.tsx`, `components/exclusions.tsx` ×3, `components/confirm.tsx`, `App.tsx` ×3); the same count as Agent 8's baseline. `oxlint src/qa`: no warnings |
-| U3 | `./node_modules/.bin/vite.exe build --outDir C:/Users/user/AppData/Local/Temp/a10-build --emptyOutDir` | built in 443 ms, 6264 modules, 23 JS chunks; main chunk `index-*.js` 387.45 kB (gzip 120.41 kB), no chunk over 500 kB |
+| U3 | `./node_modules/.bin/vite.exe build --outDir %TEMP%/a10-build --emptyOutDir` | built in 443 ms, 6264 modules, 23 JS chunks; main chunk `index-*.js` 387.45 kB (gzip 120.41 kB), no chunk over 500 kB |
 | U4 | `rg -c -F` over the build output for `__fixtures__`, `contract2`, `contract`, `docs-examples`, `fixture` (case-insensitive), `synthetic`, `req_fixture`, `installFixtureTransport`, `sbx_status`, `hist_timeline`, `sbxmock`, `deep_functions`, `evil.example`, `localStorage`, `sessionStorage`, `srcdoc`, `document.write`, `window.open` | **0** for every one. `dangerouslySetInnerHTML`/`innerHTML`/`javascript:` matches (14/5/3) are all inside React DOM itself and Radix Select's static `<style>` block, not app code. `captured` = 1, the timeline wording "collected (when Sentinel captured it)" |
 | U5 | `bun test` (before the QA file) | `280 pass, 0 fail`, 797 expect() calls, 8 files |
 | U6 | `bun test src/qa` | `16 pass, 1 fail`: the failure is `test_finding_bidi_controls_rendered_raw_in_untrusted_text` (QA-37) |
@@ -112,7 +112,7 @@ U9 is a maintenance change to a phase 1 test, made on the lead's request: the QA
 
 ### 3.4 Phase 3 (fix-round re-verification) commands and results
 
-Base: `git -C C:/Users/user/sentinel-wt/a10 merge --no-edit main` (fast-forward to `5357369`: fix/01-foundation, fix/02-ai, fix/03-intel, fix/04-static incl. QA-34, fix/05-rules, fix/09-history, lead QA-14 `63304bc` and QA-38 `0744896`, frontend QA-37 `8dda0b2`). `git diff 047061f HEAD -- tests/qa ui/src/qa` is empty: **no QA test was changed by the fix branches.** Python commands ran from the worktree root, UI commands from `ui/`.
+Base: `git -C <worktrees>/a10 merge --no-edit main` (fast-forward to `5357369`: fix/01-foundation, fix/02-ai, fix/03-intel, fix/04-static incl. QA-34, fix/05-rules, fix/09-history, lead QA-14 `63304bc` and QA-38 `0744896`, frontend QA-37 `8dda0b2`). `git diff 047061f HEAD -- tests/qa ui/src/qa` is empty: **no QA test was changed by the fix branches.** Python commands ran from the worktree root, UI commands from `ui/`.
 
 | # | Command | Result |
 |---|---|---|

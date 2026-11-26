@@ -3,9 +3,10 @@ import type { SandboxStatus, SandboxSession } from "@/lib/v1/types"
 export type StartGate = { enabled: true; reason: null } | { enabled: false; reason: string }
 
 /**
- * Whether the sandbox Start control may be enabled. The server is the authority, but the control stays disabled
- * whenever the server says execution is unavailable (always the case in this release; docs/api/sandbox.md), and shows
- * the server's own reason. A preflight, a backend's `execution_enabled` or a session state never override that.
+ * Whether the sandbox Start control may be enabled. The server is the authority: it recomputes a live readiness gate
+ * (engine running, box read back and matching, limits accepted, policy) at every start, and the control stays disabled
+ * whenever the server says execution is unavailable, showing the server's own reason. A preflight, a backend's
+ * `execution_enabled` or a session state never override that.
  */
 export function sandboxStartGate(status: Pick<SandboxStatus, "execution" | "sessions"> | null | undefined, session: Pick<SandboxSession, "state" | "execution_enabled"> | null | undefined): StartGate {
   if (!status) return { enabled: false, reason: "Sandbox status is not loaded, so starting is not offered." }

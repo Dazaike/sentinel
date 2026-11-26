@@ -1,7 +1,7 @@
-"""Evidence-scoped chat and independent Compare Models."""
+"""Evidence-scoped chat; Compare Models is removed (legacy stored comparisons stay readable)."""
 import unittest
 
-from tests.ai.helpers import LOCAL2, AIEnv, completion, verdict
+from tests.ai.helpers import AIEnv, completion
 
 
 class ChatTests(unittest.TestCase):
@@ -61,64 +61,37 @@ class ChatTests(unittest.TestCase):
             self.assertEqual(env.transport.sent[0].host, "api.cloud.test")
 
 
-class CompareTests(unittest.TestCase):
-    def test_disagreement_shown_never_averaged(self):
-        with AIEnv() as env:
-            a, b = env.add_provider(name="A"), env.add_provider(name="B", endpoint=LOCAL2, default_model="other")
-            inv = env.investigate()
-            ev = inv["snapshot_evidence_id"]
-            env.transport.responses += [completion(verdict(ev)), completion(verdict(ev, verdict="likely_legitimate", confidence="low"))]
-            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"],
-                                                             "targets": [{"provider_id": a["id"]}, {"provider_id": b["id"]}]})
-            self.assertEqual(r.status, 202, r.body)
-            job = env.wait(r.json()["job"]["id"])
-            self.assertEqual(job["state"], "completed", job)
-            res = job["result"]
-            self.assertFalse(res["agreement"])
-            self.assertEqual(len(res["analyses"]), 2)
-            fields = {d["field"]: d for d in res["disagreements"]}
-            self.assertEqual({v["value"] for v in fields["verdict"]["values"]}, {"suspicious", "likely_legitimate"})
-            self.assertIn("confidence", fields)
-            self.assertEqual(sorted(s.port for s in env.transport.sent), [8081, 11434])
-            verdicts = {env.analysis(x)["result"]["verdict"] for x in res["analyses"]}
-            self.assertEqual(verdicts, {"suspicious", "likely_legitimate"})
-            cmp_ = env.analysis(res["comparison_id"])
-            self.assertEqual(cmp_["kind"], "ai.compare")
-            self.assertNotIn("verdict", cmp_["result"])  # no merged/averaged verdict
-
-    def test_partial_when_one_model_fails(self):
-        with AIEnv() as env:
-            a, b = env.add_provider(name="A"), env.add_provider(name="B", endpoint=LOCAL2)
-            inv = env.investigate()
-            env.transport.responses += [completion(verdict(inv["snapshot_evidence_id"])), ConnectionRefusedError()]
-            job = env.wait(env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "targets": [
-                {"provider_id": a["id"]}, {"provider_id": b["id"]}]}).json()["job"]["id"])
-            self.assertEqual(job["state"], "partial")
-            self.assertFalse(job["result"]["agreement"])
-            self.assertEqual(job["result"]["failed"][0]["provider_id"], b["id"])
-            self.assertEqual(len(env.transport.sent), 2)
-
-    def test_duplicate_targets_and_cloud_approval(self):
+class RemovedCompareTests(unittest.TestCase):
+    def test_compare_route_estimate_and_feature_are_gone(self):
         with AIEnv() as env:
             a, inv = env.add_provider(), env.investigate()
             r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "targets": [
-                {"provider_id": a["id"]}, {"provider_id": a["id"], "model": "test-model"}]})
-            self.assertEqual(r.status, 422)
-            c = env.enable_cloud()
-            targets = [{"provider_id": a["id"]}, {"provider_id": c["id"]}]
-            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "targets": targets})
-            self.assertEqual(r.status, 403)
-            est = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "operation": "compare",
-                                                         "targets": targets}).json()["estimate"]
-            self.assertEqual(est["locality"], "mixed")
-            apv = env.approve(est["approval_request"])
-            ev = inv["snapshot_evidence_id"]
-            env.transport.responses += [completion(verdict(ev)), completion(verdict(ev))]
-            job = env.wait(env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "targets": targets,
-                                                                        "approval_id": apv["id"]}).json()["job"]["id"])
-            self.assertEqual(job["state"], "completed", job)
-            self.assertTrue(job["result"]["agreement"])
-            self.assertEqual(sorted(s.host for s in env.transport.sent), ["127.0.0.1", "api.cloud.test"])
+                {"provider_id": a["id"]}, {"provider_id": a["id"], "model": "other"}]})
+            self.assertIn(r.status, (404, 405), r.body)  # /analysis/:id only answers GET
+            r = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "operation": "compare",
+                                                       "provider_id": a["id"]})
+            self.assertEqual(r.status, 422, r.body)
+            self.assertNotIn("ai.compare_models", env.svc.features())
+
+    def test_legacy_compare_analysis_still_loads_and_lists(self):
+        with AIEnv() as env:
+            inv = env.investigate()
+            an = env.ctx.analyses.create(kind="ai.compare", tool="sentinel.ai/openai_compatible", investigation_id=inv["id"],
+                                         evidence_digest="d" * 64, tool_version="sentinel-ai-prompt/1", model="a:m,b:m",
+                                         config_digest="c" * 64, status="completed",
+                                         result={"analyses": [], "agreement": False, "disagreements": [], "failed": [],
+                                                 "targets": [], "note": "legacy"},
+                                         limitations=[], provenance={"source": "sentinel.ai", "tool": "x", "tool_version": "1",
+                                                                     "collected_at": "2026-01-01T00:00:00.000Z"})
+            env.ctx.db.execute("INSERT INTO ai_analyses(analysis_id, kind, investigation_id, locality, model, mode, prompt_version,"
+                               " output_schema_version, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                               (an["id"], "ai.compare", inv["id"], "local", "a:m,b:m", "quick", "sentinel-ai-prompt/1", 1,
+                                an["created_at"]))
+            got = env.analysis(an["id"])
+            self.assertEqual(got["kind"], "ai.compare")
+            self.assertEqual(got["reasoning"]["requested"], "off")  # rows from before reasoning levels read as off
+            listed = env.client.get(f"/analysis?investigation_id={inv['id']}&kind=ai.compare").json()["items"]
+            self.assertEqual([x["id"] for x in listed], [an["id"]])
 
 
 if __name__ == "__main__":

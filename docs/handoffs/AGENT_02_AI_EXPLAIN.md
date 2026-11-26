@@ -1,6 +1,6 @@
 # Agent 2 handoff: AI analysis and Explain workflow
 
-Branch `agent/02-ai`, worktree `C:/Users/user/sentinel-wt/a02`, based on the Wave 1 base (`lead: freeze foundation contract for Wave 1`).
+Branch `agent/02-ai`, worktree `<worktrees>/a02`, based on the Wave 1 base (`lead: freeze foundation contract for Wave 1`).
 
 ## Scope completed
 

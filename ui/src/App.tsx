@@ -13,6 +13,7 @@ import { needsReview, OverviewView } from "@/views/Overview"
 import { ProcessesView } from "@/views/Processes"
 import { ScansView, type FocusLine } from "@/views/Scans"
 import { ExplainProvider } from "@/features/investigations/explain"
+import { NavContext, type AppNav, type NewInvestigationMode } from "@/features/shared/nav"
 
 // Investigation and advanced screens are loaded on first use so the monitoring views stay a small main chunk.
 const InvestigationsView = lazy(() => import("@/features/investigations/InvestigationsView").then((m) => ({ default: m.InvestigationsView })))
@@ -21,6 +22,7 @@ const AuditView = lazy(() => import("@/features/audit/AuditView").then((m) => ({
 const SandboxView = lazy(() => import("@/features/sandbox/SandboxView"))
 const BaselinesView = lazy(() => import("@/features/history/BaselinesView"))
 const HealthView = lazy(() => import("@/features/history/HealthView"))
+const NewInvestigationDialog = lazy(() => import("@/features/investigations/NewInvestigation").then((m) => ({ default: m.NewInvestigationDialog })))
 const WIDE: Partial<Record<View, true>> = { investigations: true, settings: true, audit: true, sandbox: true, baselines: true, health: true }
 
 // Dev-only, opt-in (`?fixtures` on the Vite dev server): answers not-yet-merged feature endpoints with
@@ -46,6 +48,8 @@ export default function App() {
   const [modFlagsOnly, setModFlagsOnly] = useState(false)
   const [focus, setFocus] = useState<FocusLine | null>(null)
   const [invSel, setInvSel] = useState<string | null>(null)
+  const [sandboxArtifact, setSandboxArtifact] = useState<string | null>(null)
+  const [newInv, setNewInv] = useState<{ mode?: NewInvestigationMode; query?: string; path?: string } | null>(null)
 
   // The poller reads these outside React's render cycle.
   const modSelRef = useRef<string | null>(null)
@@ -204,6 +208,20 @@ export default function App() {
 
   const selKey = sel ? `${sel.type}:${sel.id}` : "none"
 
+  const nav: AppNav = {
+    go,
+    openInvestigation: (id) => {
+      setInvSel(id)
+      setView("investigations")
+    },
+    openSandbox: (artifactId) => {
+      setSandboxArtifact(artifactId ?? null)
+      setView("sandbox")
+    },
+    openScan: (id, line) => void openModule(id, line),
+    newInvestigation: (initial) => setNewInv(initial ?? {}),
+  }
+
   let body
   if (stopped)
     body = (
@@ -214,12 +232,22 @@ export default function App() {
   else if (view === "investigations") body = <InvestigationsView selected={invSel} onSelect={setInvSel} />
   else if (view === "settings") body = <SettingsView />
   else if (view === "audit") body = <AuditView />
-  else if (view === "sandbox") body = <SandboxView />
+  else if (view === "sandbox") body = <SandboxView initialArtifactId={sandboxArtifact} />
   else if (view === "baselines") body = <BaselinesView />
   else if (view === "health") body = <HealthView />
   else if (!live) body = <p className="px-6 py-5 text-muted-foreground">{connected ? "Collecting first snapshot…" : "Sentinel server is not reachable."}</p>
   else if (view === "overview")
-    body = <OverviewView live={live} modules={modules} items={needsReview(live, modules, select, openModule)} go={go} elevate={elevate} />
+    body = (
+      <OverviewView
+        live={live}
+        modules={modules}
+        items={needsReview(live, modules, select, openModule)}
+        go={go}
+        elevate={elevate}
+        runAll={runAll}
+        scanning={modules.some((m) => m.status === "running")}
+      />
+    )
   else if (view === "processes")
     body = (
       <ProcessesView
@@ -269,6 +297,7 @@ export default function App() {
 
   return (
     <ExclusionsProvider onChanged={refresh}>
+    <NavContext.Provider value={nav}>
       <ExplainProvider
         onOpen={(id) => {
           setInvSel(id)
@@ -281,7 +310,18 @@ export default function App() {
               Dev fixture mode: AI, intelligence, static, rule, deep analysis, sandbox and history data is synthetic test data, not from this PC.
             </div>
           )}
-          <Header live={live} connected={connected} stopped={stopped} running={modules.some((m) => m.status === "running")} elevate={elevate} runAll={runAll} shutdown={shutdown} />
+          <Header
+            live={live}
+            modules={modules}
+            connected={connected}
+            stopped={stopped}
+            running={modules.some((m) => m.status === "running")}
+            elevate={elevate}
+            runAll={runAll}
+            shutdown={shutdown}
+            newInvestigation={() => setNewInv({})}
+            openOverview={() => setView("overview")}
+          />
           <div
             className={
               wide
@@ -291,7 +331,11 @@ export default function App() {
           >
             <Nav view={view} go={go} live={live} modules={modules} exclusions={exclusions.length} />
             <main className="min-h-0 min-w-0">
-              <Suspense fallback={<p className="px-6 py-5 text-muted-foreground">Loading…</p>}>{body}</Suspense>
+              <Suspense fallback={<p className="px-6 py-5 text-muted-foreground">Loading…</p>}>
+                <div key={stopped ? "stopped" : view} className="h-full animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none">
+                  {body}
+                </div>
+              </Suspense>
             </main>
             {!wide && (
               <aside aria-label="Inspector" className="min-h-0 min-w-0 overflow-auto border-l bg-panel p-4">
@@ -313,7 +357,13 @@ export default function App() {
             )}
           </div>
         </div>
+        {newInv && (
+          <Suspense fallback={null}>
+            <NewInvestigationDialog open onOpenChange={(o) => !o && setNewInv(null)} initial={newInv} onCreated={nav.openInvestigation} />
+          </Suspense>
+        )}
       </ExplainProvider>
+    </NavContext.Provider>
     </ExclusionsProvider>
   )
 }

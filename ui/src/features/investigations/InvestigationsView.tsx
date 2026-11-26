@@ -1,16 +1,18 @@
 import { lazy, Suspense, useState } from "react"
-import { RefreshIcon } from "@hugeicons/core-free-icons"
+import { Add01Icon, File01Icon, FolderOpenIcon, RefreshIcon, Search01Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table"
 import { headerClass, Icon, PageTitle, PlainHead, rowClass } from "@/components/common"
 import { SevBadge } from "@/components/sev"
 import { ErrorNotice, Loading, Muted, nativeSelectClass, Pager, Tag, Unavailable } from "@/features/shared/kit"
 import { ResizablePanel } from "@/features/shared/layout"
+import { useAppNav } from "@/features/shared/nav"
 import { useV1Query } from "@/features/shared/useV1"
 import { fmtTime } from "@/lib/format"
 import { listInvestigations } from "@/lib/v1/api"
 import { INVESTIGATION_STATUSES, TARGET_TYPES } from "@/lib/v1/types"
 import { STATUS_LABEL } from "./evidence"
+import { TARGET_HELP, TARGET_ICON, TARGET_LABEL } from "./triage"
 
 const InvestigationDrawer = lazy(() => import("./InvestigationDrawer").then((m) => ({ default: m.InvestigationDrawer })))
 
@@ -20,6 +22,7 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
   const [status, setStatus] = useState("")
   const [type, setType] = useState("")
   const [offset, setOffset] = useState(0)
+  const nav = useAppNav()
   const [width, setWidth] = useState(640)
   const list = useV1Query(`invs:${status}:${type}:${offset}`, (signal) =>
     listInvestigations({ status: status || undefined, target_type: type || undefined, limit: PAGE, offset }, { signal }),
@@ -29,10 +32,17 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
   return (
     <div className="relative flex h-full min-h-0">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="px-6 pt-5">
-          <PageTitle title="Investigations">
-            Each investigation is a snapshot of one process, connection or finding, plus the evidence gathered about it. Use Explain in the inspector to start one.
-          </PageTitle>
+        <div className="flex flex-wrap items-start gap-3 px-6 pt-5">
+          <div className="min-w-0 flex-1">
+            <PageTitle title="Investigations">
+              An investigation collects everything Sentinel knows about one thing, so you can understand it. Start one by asking a question, scanning a folder or
+              checking a file, or click Explain on any process, connection or scan result.
+            </PageTitle>
+          </div>
+          <Button onClick={() => nav.newInvestigation()}>
+            <Icon icon={Add01Icon} className="size-3.5" />
+            New investigation
+          </Button>
         </div>
         <div className="flex flex-wrap items-center gap-3 border-b px-5 pb-3">
           <select
@@ -63,7 +73,7 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
             <option value="">All targets</option>
             {TARGET_TYPES.map((t) => (
               <option key={t} value={t}>
-                {t}
+                {TARGET_LABEL[t]}
               </option>
             ))}
           </select>
@@ -115,7 +125,12 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
                       <TableCell className="truncate" title={inv.target.label}>
                         {inv.target.label}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">{inv.target.type}</TableCell>
+                      <TableCell className="text-muted-foreground" title={TARGET_HELP[inv.target.type]}>
+                        <span className="flex items-center gap-1.5">
+                          <Icon icon={TARGET_ICON[inv.target.type]} className="size-3.5" />
+                          {TARGET_LABEL[inv.target.type]}
+                        </span>
+                      </TableCell>
                       <TableCell>
                         <Tag tone={inv.status === "closed" ? undefined : inv.status === "in_progress" ? "info" : undefined}>{STATUS_LABEL[inv.status]}</Tag>
                       </TableCell>
@@ -124,7 +139,7 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
                   ))}
                 </TableBody>
               </Table>
-              {list.data && !list.data.items.length && <Muted className="px-2">No investigations{status || type ? " match these filters" : " yet"}.</Muted>}
+              {list.data && !list.data.items.length && (status || type ? <Muted className="px-2">No investigations match these filters.</Muted> : <EmptyState />)}
               {list.data && (
                 <div className="px-2">
                   <Pager offset={offset} limit={PAGE} total={list.data.page.total} count={list.data.items.length} onOffset={setOffset} label="investigations" />
@@ -141,6 +156,40 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
           </Suspense>
         </ResizablePanel>
       )}
+    </div>
+  )
+}
+
+function EmptyState() {
+  const nav = useAppNav()
+  const start = [
+    { mode: "ask", icon: Search01Icon, title: "Ask about anything", text: "Type a question such as “Is chrome_update.exe safe?” or “What is connecting to 185.x.x.x?”. Sentinel looks through what it has and shows every match." },
+    { mode: "folder", icon: FolderOpenIcon, title: "Scan a folder", text: "Pick a folder, for example Downloads. Sentinel fingerprints its programs and scripts, reads Windows programs without running them, and ranks what to look at first." },
+    { mode: "file", icon: File01Icon, title: "Check a file", text: "Drop a program or script. Sentinel analyses it without running it, even if it is not running anywhere." },
+  ] as const
+  return (
+    <div className="mx-2 mt-4 grid gap-3 rounded-xl border bg-muted/10 p-5">
+      <div>
+        <h2 className="text-sm font-medium">No investigations yet</h2>
+        <p className="mt-1 max-w-prose text-xs text-muted-foreground">
+          An investigation is a notebook page for one question about your PC. Sentinel gathers the evidence, keeps it with its source, and lets you ask the AI to
+          explain it. Nothing you give it is ever run, and nothing is changed.
+        </p>
+      </div>
+      <div className="grid gap-3 md:grid-cols-3">
+        {start.map((s) => (
+          <button
+            key={s.mode}
+            type="button"
+            className="grid content-start gap-1.5 rounded-lg border bg-background p-3 text-left outline-none transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/40 motion-reduce:transition-none"
+            onClick={() => nav.newInvestigation({ mode: s.mode })}
+          >
+            <Icon icon={s.icon} className="size-4 text-muted-foreground" />
+            <span className="text-xs font-medium">{s.title}</span>
+            <span className="text-[11px] text-muted-foreground">{s.text}</span>
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

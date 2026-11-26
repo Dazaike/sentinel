@@ -3,11 +3,20 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { analysisResult, compareSummary, type Verdict } from "@/lib/v1/types"
-import { parse } from "@/lib/v1/validate"
-import { ChatMessages, CompareView, TransferPreviewView, VerdictView } from "./analysis/views"
+import { analysisResult, type Verdict } from "@/lib/v1/types"
+import { AnalysisMeta, ChatMessages, ModelReasoning, TransferPreviewView, VerdictView } from "./analysis/views"
 import { EstimateView } from "./analysis/RunFlow"
-import { fxAnalysis, fxChat, fxCompareJob, fxEstimateCloud, fxEstimateLocal, fxVerdictWithProposal } from "./analysis/__fixtures__/analysis"
+import {
+  fxAnalysis,
+  fxChat,
+  fxEstimateCloud,
+  fxEstimateLocal,
+  fxLegacyCompareAnalysis,
+  fxReasoningIgnored,
+  fxReasoningNotProvided,
+  fxReasoningShown,
+  fxVerdictWithProposal,
+} from "./analysis/__fixtures__/analysis"
 import { EvidenceCard, EvidenceTab } from "./investigations/EvidenceTab"
 import { RuleSeverityCard } from "./investigations/OverviewTab"
 import { fxEvidence, fxIntelEvidence, fxInvestigation, fxSnapshot, HOSTILE_TITLE } from "./investigations/__fixtures__/investigation"
@@ -90,7 +99,7 @@ describe("evidence rendering", () => {
   })
 })
 
-describe("chat, compare and intel preview", () => {
+describe("chat, reasoning and intel preview", () => {
   test("chat transcript shows answer text, evidence refs and unknowns as plain text", () => {
     const m = html(<ChatMessages messages={fxChat} onEvidence={() => {}} />)
     assertInert(m)
@@ -107,13 +116,34 @@ describe("chat, compare and intel preview", () => {
     expect(m).not.toContain("&lt;b&gt;x")
   })
 
-  test("compare view lists disagreements per model and never an average", () => {
-    const s = parse(compareSummary, fxCompareJob.result)
-    const m = html(<CompareView summary={s} label="This run" />)
-    expect(m).toContain("models disagree")
-    expect(m).toContain("Potentially unwanted")
-    expect(m).toContain("Inconclusive")
-    expect(m).toContain("never averaged")
+  test("legacy compare analyses stay loadable but are not interpreted", () => {
+    expect(fxLegacyCompareAnalysis.kind).toBe("ai.compare")
+    expect(analysisResult(fxLegacyCompareAnalysis).kind).toBe("none")
+    expect(fxLegacyCompareAnalysis.reasoning.requested).toBe("off")
+  })
+
+  test("model reasoning is collapsible, labelled untrusted and escaped", () => {
+    const m = html(<ModelReasoning r={fxReasoningShown} />)
+    assertInert(m)
+    expect(m).toContain("<details")
+    expect(m).toContain("Model reasoning")
+    expect(m).toContain("Untrusted model output")
+    expect(m).toContain("&lt;b&gt;check&lt;/b&gt;")
+    expect(m).not.toContain("<b>check")
+    expect(m).toContain("321 reasoning tokens")
+  })
+
+  test("reasoning states: not provided by this model, ignored by this provider, off", () => {
+    expect(html(<ModelReasoning r={fxReasoningNotProvided} />)).toContain("Not provided by this model")
+    expect(html(<ModelReasoning r={fxReasoningIgnored} />)).toContain("Ignored by this provider")
+    expect(html(<ModelReasoning r={fxAnalysis.reasoning} />)).toContain("Reasoning was off")
+  })
+
+  test("analysis metadata and chat answers show the reasoning level used", () => {
+    expect(html(<AnalysisMeta a={{ ...fxAnalysis, reasoning: fxReasoningShown }} />)).toMatch(/Reasoning.*High/)
+    const m = html(<ChatMessages messages={[fxChat[0], { ...fxChat[1], reasoning: fxReasoningShown }]} />)
+    expect(m).toContain("reasoning High")
+    expect(m).toContain("Model reasoning")
   })
 
   test("intel preview shows the exact requests as text, not links", () => {
@@ -133,6 +163,20 @@ describe("verdict and severity", () => {
     expect(m).not.toMatch(/\d+\s*%/)
     expect(m).not.toMatch(/score/i)
     expect(m).toContain("Nothing changes unless you preview and accept it")
+  })
+
+  test("recommendations are buttons labelled by kind only when a handler is given", () => {
+    const v = verdictOf()
+    expect(v.recommendations.length).toBeGreaterThan(0)
+    const plain = html(<VerdictView v={v} />)
+    expect(plain).not.toContain("<button")
+    expect(plain).not.toContain("Dig deeper")
+    const live = html(<VerdictView v={{ ...v, recommendations: [{ text: "Check the origin.", kind: "investigate" }, { text: "Gather more.", kind: "collect_more" }] }} onRecommendation={() => {}} />)
+    expect(live).toContain("Dig deeper")
+    expect(live).toContain("Collect more evidence")
+    expect(live).toContain("Check the origin.")
+    expect(live).toContain("Sentinel never acts on recommendations by itself")
+    expect((live.match(/<button/g) ?? []).length).toBe(2)
   })
 
   test("a verdict citing unknown evidence is flagged", () => {
@@ -170,6 +214,12 @@ describe("transfer preview and estimates", () => {
     expect(local).toContain("Local model (stays on this PC)")
     expect(local).toContain("unknown (no price configured for this model)")
     expect(local).toContain("not required")
+  })
+
+  test("the estimate shows the reasoning level and its token allowance", () => {
+    expect(html(<EstimateView e={fxEstimateLocal} />)).toContain("Reasoning")
+    const high = html(<EstimateView e={{ ...fxEstimateLocal, reasoning: { level: "high", effort: "high", allowance_tokens: 8192 } }} />)
+    expect(high).toContain("High · adds up to 8,192 output tokens")
   })
 })
 

@@ -15,7 +15,7 @@ from sentinel.foundation.policy import Binding
 from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, new_id, parse_iso
 
 from . import indicators as I
-from .providers import ALL, LOCAL, REMOTE, UNSUPPORTED, AutorunsVT
+from .providers import ALL, LOCAL, REMOTE, AutorunsVT
 from .sanitize import EXCERPT_MAX, SANITIZER_VERSION, clean
 
 VERSION = "1"
@@ -32,6 +32,7 @@ LIMITATIONS = [
     "IP/domain reputation and shared hosting or CDN use are not proof of compromise.",
     "Absence from a provider's data set (not_found) is not evidence that an indicator is safe.",
     "Contradicting provider claims are preserved side by side; nothing is averaged or overridden.",
+    "Web search answers are model-written summaries of web pages, not verified facts, and never change a verdict.",
 ]
 TERMINAL_RESEARCH = ("completed", "partial", "cancelled", "failed", "blocked", "interrupted")
 
@@ -117,9 +118,6 @@ class IntelService:
     def state(self, p):
         """Configuration state of one provider (never includes the secret)."""
         ctx = self.ctx
-        if p.locality == "none":
-            return {"enabled": False, "has_credential": False, "configured": False, "available": False,
-                    "reason": "no general research/search provider is configured; research queries are reported unsupported"}
         enabled = bool(ctx.settings.get(enabled_setting(p.id)))
         if p.locality == "local":
             legacy_reason = getattr(ctx.legacy, "reason", None)
@@ -143,14 +141,12 @@ class IntelService:
                 "ttl_by_type": ttl_by_type}
 
     def providers(self):
-        return [self.provider_info(p) for p in (*REMOTE, *LOCAL, *UNSUPPORTED)]
+        return [self.provider_info(p) for p in (*REMOTE, *LOCAL)]
 
     def configure(self, pid, body, request_id=None):
         p = ALL.get(pid)
         if p is None:
             raise NotFound("intelligence provider")
-        if p.locality == "none":
-            raise FeatureUnavailable("intel.general_search", "no general research/search provider is implemented")
         if ("api_key" in body or body.get("clear_api_key")) and not p.requires_credential:
             raise ValidationFailed("this provider takes no API key",
                                    [{"path": "$.api_key", "code": "not_allowed", "message": "provider has no credential"}])
@@ -190,10 +186,6 @@ class IntelService:
         states = {pid: self.state(ALL[pid]) for pid in pids}
         lookups, limitations = [], []
         for ind in inds:
-            if ind["type"] == "text":
-                lookups.append({"indicator": ind, "provider": "general_search", "route": "unsupported",
-                                "reason": "no general research/search provider is configured; nothing is searched"})
-                continue
             applicable = [pid for pid in pids if ind["type"] in ALL[pid].indicator_types]
             if not applicable:
                 limitations.append(f"No selected provider supports {ind['type']} indicators; {ind['value']} was not looked up.")
@@ -228,7 +220,7 @@ class IntelService:
                 "local_lookups": [{"provider": lk["provider"], "indicator": lk["indicator"]}
                                   for lk in plan["lookups"] if lk["route"] == "local"],
                 "not_sent": [{"provider": lk["provider"], "indicator": lk["indicator"], "reason": lk["reason"]}
-                             for lk in plan["lookups"] if lk["route"] in ("unconfigured", "unsupported")],
+                             for lk in plan["lookups"] if lk["route"] == "unconfigured"],
                 "never_sent": ["files or file bytes", "paths, command lines, user or computer names",
                                "full URLs unless listed above as a url form field", "your API keys (sent only in the provider's own auth header)"],
                 "redirects": "provider redirects are never followed",
@@ -389,8 +381,6 @@ class IntelService:
 
     def _lookup(self, lk, state):
         route = lk["route"]
-        if route == "unsupported":
-            return self._item(lk, "unsupported", error={"code": "unsupported", "message": lk["reason"]})
         if route == "unconfigured":
             return self._item(lk, "unconfigured", error={"code": "unconfigured", "message": lk["reason"]})
         if route == "local":
@@ -533,8 +523,7 @@ class IntelService:
         ctx, now = self.ctx, iso(self.ctx.clock.now())
         by_ind = {}
         for it in items:
-            if it["indicator"]["type"] != "text":
-                by_ind.setdefault(I.key(it["indicator"]), []).append(it)
+            by_ind.setdefault(I.key(it["indicator"]), []).append(it)
         for key, its in by_ind.items():
             sids = sorted({s for it in its for s in it["source_ids"]})
             sources = [self.get_source(s, with_refs=False) for s in sids]

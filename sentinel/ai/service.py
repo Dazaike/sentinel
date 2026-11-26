@@ -1,4 +1,4 @@
-"""AI service: planning (context -> prompt -> estimate), approvals binder, jobs (explain, chat, compare, model discovery,
+"""AI service: planning (context -> prompt -> estimate), approvals binder, jobs (explain, chat, model discovery,
 connection test), cache, usage and storage of analyses.
 
 Safety invariants enforced here:
@@ -60,6 +60,7 @@ class Plan:
     fields_sent: list
     history_ids: list = field(default_factory=list)
     message: Optional[str] = None
+    reasoning: str = "off"
 
     @property
     def locality(self):
@@ -89,6 +90,13 @@ def budget_error(reason, **details):
     return ApiError("budget_exceeded", msg, details={"reason": reason, **details})
 
 
+def reasoning_out(raw):
+    """Public shape of the stored reasoning record; rows from before reasoning levels existed read as ``off``."""
+    base = {"requested": "off", "applied": False, "effort": None, "reason": None, "text": None, "text_truncated": False,
+            "tokens": None}
+    return {**base, **(loads(raw) or {})} if raw else base
+
+
 class AIService:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -102,7 +110,6 @@ class AIService:
         j = self.ctx.jobs
         j.register(JobType("ai.explain", run=self._job_explain, pool="light", timeout_s=300, description="AI explain"))
         j.register(JobType("ai.chat", run=self._job_chat, pool="light", timeout_s=300, description="AI investigation chat"))
-        j.register(JobType("ai.compare", run=self._job_compare, pool="light", timeout_s=900, description="AI compare models"))
         j.register(JobType("ai.models", run=self._job_models, pool="light", timeout_s=120, description="AI model discovery"))
         j.register(JobType("ai.test", run=self._job_test, pool="light", timeout_s=120, description="AI provider connection test"))
         self.ctx.policy.register_binder(ACTION_CLOUD, self.bind_cloud, params_schema=schemas.APPROVAL_PARAMS, ttl_s=300)
@@ -128,7 +135,6 @@ class AIService:
             "ai.cloud": {"available": cred, "enabled": cred and out_on and bool(cloud), "reason": cloud_reason},
             "ai.explain": {"available": True, "enabled": bool(provs), "reason": "evidence-only explain (never triggers research)"},
             "ai.chat": {"available": True, "enabled": bool(provs), "reason": "evidence-scoped investigation chat"},
-            "ai.compare_models": {"available": True, "enabled": len(provs) >= 1, "reason": "independent analyses; disagreement shown, never averaged"},
             "ai.binary_transfer": {"available": False, "enabled": False,
                                    "reason": "Binaries and decompiled code are never sent to AI providers (ai.binary_transfer disabled; no transfer path exists)."},
             "ai.native_providers": {"available": False, "enabled": False, "reason": "only the OpenAI-compatible adapter is implemented"},
@@ -159,7 +165,9 @@ class AIService:
 
     # -- planning
 
-    def plan(self, operation, investigation_id, provider, model, mode, budget, *, message=None, history_ids=None):
+    def plan(self, operation, investigation_id, provider, model, mode, budget, *, message=None, history_ids=None,
+             reasoning="off"):
+        reasoning = est.normalize_reasoning(reasoning)
         built = self.builder.build(investigation_id, mode)
         redact = provider["locality"] == "cloud"
         block, fields_redacted = built.block, []
@@ -176,6 +184,8 @@ class AIService:
         else:
             messages = prompts.explain_messages(block, mode)
             mode_cap = MODES[mode]["output_cap"]
+        if mode_cap is not None:  # hidden reasoning is billed as output: reserve the level's documented allowance
+            mode_cap += est.REASONING_ALLOWANCE[reasoning]
         input_tokens = est.count_tokens(messages)
         cap, berr = est.output_cap(provider, mode_cap, input_tokens, budget)
         context_digest = digest({"evidence": [list(p) for p in built.evidence_pairs], "prompt_version": prompts.PROMPT_VERSION,
@@ -187,14 +197,15 @@ class AIService:
         if operation == "explain":
             cache_key = digest({"context_digest": context_digest, "provider_id": provider["id"], "model": model,
                                 "prompt_version": prompts.PROMPT_VERSION, "output_schema_version": OUTPUT_SCHEMA_VERSION,
-                                "config_digest": config_digest, "operation": operation})
+                                "config_digest": config_digest, "operation": operation, "reasoning": reasoning})
         sent = []
         _leaf_paths(block, "$", sent)
         return Plan(operation=operation, investigation_id=investigation_id, provider=provider, model=model, mode=mode,
                     budget=budget, built=built, messages=messages, payload_digest=digest({"messages": messages}),
                     input_tokens=input_tokens, mode_cap=mode_cap, output_cap=cap, budget_error=berr,
                     context_digest=context_digest, config_digest=config_digest, cache_key=cache_key, redacted=redact,
-                    fields_redacted=fields_redacted, fields_sent=sent, history_ids=list(history_ids or []), message=message)
+                    fields_redacted=fields_redacted, fields_sent=sent, history_ids=list(history_ids or []), message=message,
+                    reasoning=reasoning)
 
     def transfer_preview(self, plan):
         text = "\n\n".join(m["content"] for m in plan.messages if m["role"] != "system")
@@ -207,7 +218,7 @@ class AIService:
 
     def seconds_estimate(self, provider_id, model):
         rows = self.ctx.db.query("SELECT duration_ms FROM ai_calls WHERE provider_id = ? AND model = ? AND status = 'ok' AND "
-                                 "purpose IN ('ai.explain','ai.chat','ai.compare') AND duration_ms IS NOT NULL "
+                                 "purpose IN ('ai.explain','ai.chat') AND duration_ms IS NOT NULL "
                                  "ORDER BY created_at DESC LIMIT 20", (provider_id, model))
         if not rows:
             return None, "no timing history for this provider and model"
@@ -227,6 +238,11 @@ class AIService:
         if not est.price_known(p):
             lims.append("Pricing is unknown for this provider; cost is null (unknown, not zero).")
         lims.append(f"Token counts are estimates ({est.HEURISTIC}); actual usage comes from the provider.")
+        if plan.reasoning != "off":
+            lims.append(f"Reasoning level {plan.reasoning}: sent as reasoning_effort={est.REASONING_EFFORT[plan.reasoning]!r} and adds up "
+                        f"to {est.REASONING_ALLOWANCE[plan.reasoning]} output tokens (billed as output, still limited by this "
+                        f"provider's max output tokens of {p['max_output_tokens']} and your budget). Providers may ignore or "
+                        "reject the parameter; the analysis then records that it was not applied.")
         available, reason = True, None
         try:
             self.check_reachable(p)
@@ -244,19 +260,26 @@ class AIService:
             "cache": {"hit": hit is not None, "analysis_id": hit},
             "context_digest": plan.context_digest, "evidence_digest": plan.built.evidence_digest,
             "unavailable_fields": list(plan.built.unavailable), "available": available, "unavailable_reason": reason,
-            "transfer_preview": self.transfer_preview(plan), "limitations": lims,
+            "transfer_preview": self.transfer_preview(plan), "reasoning": self.reasoning_info(plan), "limitations": lims,
         }
 
     @staticmethod
-    def canonical_params(operation, provider_id, model, mode, budget, message=None):
-        params = {"operation": operation, "provider_id": provider_id, "model": model, "mode": mode, "budget": budget}
+    def reasoning_info(plan):
+        return {"level": plan.reasoning, "effort": est.REASONING_EFFORT[plan.reasoning],
+                "allowance_tokens": est.REASONING_ALLOWANCE[plan.reasoning]}
+
+    @staticmethod
+    def canonical_params(operation, provider_id, model, mode, budget, message=None, reasoning="off"):
+        params = {"operation": operation, "provider_id": provider_id, "model": model, "mode": mode, "budget": budget,
+                  "reasoning": est.normalize_reasoning(reasoning)}
         if operation == "chat":
             params["message"] = message
         return params
 
     def approval_request(self, plan):
         return {"action": ACTION_CLOUD, "target": {"investigation_id": plan.investigation_id},
-                "params": self.canonical_params(plan.operation, plan.provider["id"], plan.model, plan.mode, plan.budget, plan.message),
+                "params": self.canonical_params(plan.operation, plan.provider["id"], plan.model, plan.mode, plan.budget, plan.message,
+                                                plan.reasoning),
                 "confirm": True}
 
     # -- approvals binder (ai.cloud_transfer): binds operation + every target + redacted payload digests +
@@ -269,17 +292,17 @@ class AIService:
     def _binding(self, operation, targets, plans, scope, budget):
         target_digest = digest({"operation": operation,
                                 "targets": sorted([t["provider_id"], t["model"]] for t in targets),
-                                "payloads": sorted([p.destination, p.payload_digest] for p in plans)})
+                                "payloads": sorted([p.destination, p.payload_digest, p.reasoning] for p in plans)})
         return Binding(target_digest=target_digest, scope=scope, destination=",".join(sorted(p.destination for p in plans)),
                        budget={**budget, "max_attempts": est.MAX_ATTEMPTS,
                                "output_caps": {p.destination: p.output_cap for p in plans}},
-                       preview={"operation": operation,
+                       preview={"operation": operation, "reasoning": plans[0].reasoning,
                                 "all_targets": sorted(targets, key=lambda t: (t["provider_id"], t["model"])),
                                 "targets": [{"provider_id": p.provider["id"], "provider_name": p.provider["name"],
                                              "endpoint_host": urlsplit(p.provider["endpoint"]).hostname, "model": p.model,
                                              "input_tokens": p.input_tokens, "output_cap": p.output_cap,
                                              "cost_cap": est.cost(p.provider, p.input_tokens, p.output_cap),
-                                             "price_known": est.price_known(p.provider)} for p in plans],
+                                             "price_known": est.price_known(p.provider), "reasoning": p.reasoning} for p in plans],
                                 "transfer_preview": self.transfer_preview(plans[0])})
 
     def cloud_plans(self, target, params, *, history_ids=None):
@@ -290,10 +313,7 @@ class AIService:
         self.ctx.investigations.get(inv_id, with_snapshot=False)
         op, mode = params["operation"], params.get("mode") or "quick"
         budget = est.normalize_budget(params.get("budget"))
-        if op == "compare":
-            targets = params.get("targets") or []
-        else:
-            targets = [{"provider_id": params.get("provider_id"), "model": params.get("model")}]
+        targets = [{"provider_id": params.get("provider_id"), "model": params.get("model")}]
         plans, resolved = [], []
         if op == "chat" and not params.get("message"):
             raise ValidationFailed("chat approvals need the exact message", [{"path": "$.params.message", "code": "required", "message": "is required"}])
@@ -307,7 +327,8 @@ class AIService:
             if p["locality"] != "cloud":
                 continue
             plan = self.plan("chat" if op == "chat" else "explain", inv_id, p, model, mode, budget,
-                             message=params.get("message"), history_ids=history_ids)
+                             message=params.get("message"), history_ids=history_ids,
+                             reasoning=est.normalize_reasoning(params.get("reasoning")))
             if plan.budget_error:
                 raise budget_error(plan.budget_error)
             plans.append(plan)
@@ -404,13 +425,15 @@ class AIService:
             else:
                 m["answer"] = loads(r["content"])
                 m["limitations"] = [INTERPRETATION_LIMITATION]
+                m["reasoning"] = reasoning_out(self.ctx.db.scalar("SELECT reasoning FROM ai_analyses WHERE analysis_id = ?",
+                                                                  (r["analysis_id"],))) if r["analysis_id"] else None
             items.append(m)
         return items, total
 
     # -- analyses storage
 
     def _store(self, job, plan, kind, *, status, result, limitations, usage, attempts, failure=None, validation=None,
-               cached_from=None, approval_id=None):
+               cached_from=None, approval_id=None, reasoning=None):
         p = plan.provider
         provenance = {"source": "sentinel.ai", "tool": TOOL, "tool_version": prompts.PROMPT_VERSION,
                       "collected_at": iso(self.ctx.clock.now()), "provider_id": p["id"], "model": plan.model,
@@ -425,12 +448,13 @@ class AIService:
         self.ctx.db.execute(
             "INSERT INTO ai_analyses(analysis_id, kind, investigation_id, provider_id, provider_name, locality, model, mode,"
             " prompt_version, output_schema_version, context_digest, cache_key, cached, cache_source_id, input_tokens, output_tokens,"
-            " cost, price_known, usage_estimated, attempts, failure, validation, transfer, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " cost, price_known, usage_estimated, attempts, failure, validation, transfer, created_at, reasoning)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (an["id"], kind, plan.investigation_id, p["id"], p["name"], p["locality"], plan.model, plan.mode, prompts.PROMPT_VERSION,
              OUTPUT_SCHEMA_VERSION, plan.context_digest, plan.cache_key, int(cached_from is not None), cached_from,
              usage["input_tokens"], usage["output_tokens"], usage["cost"], int(usage["price_known"]), int(usage["estimated"]),
-             attempts, dumps(failure) if failure else None, dumps(validation) if validation else None, dumps(transfer), an["created_at"]))
+             attempts, dumps(failure) if failure else None, dumps(validation) if validation else None, dumps(transfer), an["created_at"],
+             dumps(reasoning) if reasoning else None))
         if job:
             job.add_result_ref("analysis", an["id"])
         return an
@@ -481,7 +505,7 @@ class AIService:
                           "attempts": m["attempts"]},
                 "result": an["result"], "failure": loads(m["failure"]), "validation": loads(m["validation"]),
                 "transfer": loads(m["transfer"]), "limitations": an["limitations"], "provenance": an["provenance"],
-                "job_id": an["job_id"], "created_at": an["created_at"]}
+                "job_id": an["job_id"], "created_at": an["created_at"], "reasoning": reasoning_out(m["reasoning"])}
 
     # -- usage
 
@@ -541,16 +565,31 @@ class AIService:
         spent_cost, estimated, attempts = 0.0, False, 0
         limitations = list(plan.built.limitations)
         failure, job_error, parsed, finish = None, None, None, None
+        reasoning_rejected = False
+        reasoning_rec = {"requested": plan.reasoning, "applied": False, "effort": None, "reason": None, "text": None,
+                         "text_truncated": False, "tokens": None}
         while True:
             attempts += 1
             job.check()
             job.stage(f"calling {p['name']} ({plan.model})" + (" - retry" if attempts > 1 else ""))
             try:
-                res = self.adapter.chat(p, plan.model, messages, max_tokens=cap, purpose=purpose)
+                res = self.adapter.chat(p, plan.model, messages, max_tokens=cap, purpose=purpose,
+                                        reasoning="off" if reasoning_rejected else plan.reasoning)
             except ProviderFailure as pf:
                 self._record_call(p, plan.model, purpose, job, status=pf.code, http_status=pf.http_status)
                 failure, job_error = {"code": pf.code, "message": pf.message, "http_status": pf.http_status}, pf.job_error
                 break
+            if res.reasoning_rejected:  # the provider refused reasoning_effort (HTTP 400 naming it); repeated without it once
+                reasoning_rejected = True
+                reasoning_rec["reason"] = "provider_rejected_parameter"
+                self._record_call(p, plan.model, purpose, job, status="reasoning_rejected", http_status=400)
+                limitations.append("The provider rejected the reasoning_effort parameter; the request was repeated without it, "
+                                   "so the requested reasoning level was not applied.")
+            reasoning_rec["applied"], reasoning_rec["effort"] = res.reasoning_effort is not None, res.reasoning_effort
+            if res.reasoning_text:
+                reasoning_rec["text"], reasoning_rec["text_truncated"] = res.reasoning_text, res.reasoning_truncated
+            if res.reasoning_tokens is not None:
+                reasoning_rec["tokens"] = (reasoning_rec["tokens"] or 0) + res.reasoning_tokens
             used_in = res.input_tokens if res.input_tokens is not None else est.count_tokens(messages)
             used_out = res.output_tokens if res.output_tokens is not None else est.count_tokens(
                 [{"content": res.content}]) - est.PER_REQUEST - est.PER_MESSAGE
@@ -594,7 +633,8 @@ class AIService:
         if failure is not None:
             limitations.append(f"Analysis failed: {failure['code']}.")
             an = self._store(job, plan, kind, status="failed", result=None, limitations=limitations, usage=usage,
-                             attempts=attempts, failure=failure, validation=validation, approval_id=approval_id)
+                             attempts=attempts, failure=failure, validation=validation, approval_id=approval_id,
+                             reasoning=reasoning_rec)
             self._link_calls(job, an["id"])
             details = dict(job_error.details or {})
             details.update({"analysis_id": an["id"], "reason": failure["code"]})
@@ -608,7 +648,7 @@ class AIService:
         if usage["cost"] is not None and plan.budget.get("max_cost") is not None and usage["cost"] > plan.budget["max_cost"]:
             limitations.append("Actual cost exceeded the budget because the provider counted more input tokens than estimated.")
         an = self._store(job, plan, kind, status=status, result=outcome.result, limitations=limitations, usage=usage,
-                         attempts=attempts, validation=validation, approval_id=approval_id)
+                         attempts=attempts, validation=validation, approval_id=approval_id, reasoning=reasoning_rec)
         self._link_calls(job, an["id"])
         if status == "completed" and plan.cache_key:
             self.ctx.db.execute("INSERT OR REPLACE INTO ai_cache(cache_key, analysis_id, created_at) VALUES (?,?,?)",
@@ -628,7 +668,8 @@ class AIService:
         return self._store(job, plan, kind, status=src["status"], result=src["result"], limitations=lims,
                            usage={"input_tokens": 0, "output_tokens": 0, "cost": 0.0, "price_known": True, "estimated": False},
                            attempts=0, validation=loads(self.ctx.db.scalar("SELECT validation FROM ai_analyses WHERE analysis_id = ?",
-                                                                           (source_id,))), cached_from=source_id)
+                                                                           (source_id,))), cached_from=source_id,
+                           reasoning=loads(self.ctx.db.scalar("SELECT reasoning FROM ai_analyses WHERE analysis_id = ?", (source_id,))))
 
     # -- jobs
 
@@ -636,7 +677,8 @@ class AIService:
         p, model = self.provider_for_use(provider_id, model)
         budget = est.normalize_budget(params.get("budget"))
         return self.plan(operation, params["investigation_id"], p, model, params.get("mode") or "quick", budget,
-                         message=params.get("message"), history_ids=params.get("history_ids"))
+                         message=params.get("message"), history_ids=params.get("history_ids"),
+                         reasoning=est.normalize_reasoning(params.get("reasoning")))
 
     def _job_explain(self, job):
         params = job.params
@@ -681,77 +723,6 @@ class AIService:
             conn.execute("UPDATE ai_chat_messages SET status = 'answered', job_id = ?, analysis_id = ?, updated_at = ? WHERE id = ?",
                          (job.job_id, an["id"], now, mid))
         return {"analysis_id": an["id"], "message_id": aid}
-
-    def _job_compare(self, job):
-        params = job.params
-        inv_id = params["investigation_id"]
-        budget = est.normalize_budget(params.get("budget"))
-        job.stage("building context")
-        plans = []
-        for t in params["targets"]:
-            p, model = self.provider_for_use(t["provider_id"], t.get("model"))
-            plans.append(self.plan("explain", inv_id, p, model, params.get("mode") or "quick", budget))
-        cloud = [pl for pl in plans if pl.locality == "cloud"]
-        if cloud:
-            for pl in cloud:
-                self.check_reachable(pl.provider)
-            self.verify_cloud_approval(job, params.get("approval_id"), inv_id, "compare", self._targets(plans), cloud, budget)
-        results, failed = [], []
-        for i, pl in enumerate(plans):
-            job.progress(i / len(plans))
-            try:
-                hit = self.cache_lookup(pl.cache_key)
-                an = self.serve_cached(job, pl, "ai.explain", hit) if hit else self.run_analysis(
-                    job, pl, "ai.explain", approval_id=params.get("approval_id") if pl.locality == "cloud" else None)
-                results.append((pl, an))
-            except ApiError as e:
-                if e.code in ("feature_unavailable", "approval_invalid", "approval_required", "outbound_blocked"):
-                    raise
-                failed.append({"provider_id": pl.provider["id"], "model": pl.model, "code": e.code,
-                               "reason": (e.details or {}).get("reason"), "analysis_id": (e.details or {}).get("analysis_id")})
-        job.progress(1.0)
-        usable = [(pl, an) for pl, an in results if an["result"]]
-        disagreements = []
-        for fld in ("verdict", "confidence"):
-            values = [{"analysis_id": an["id"], "provider_id": pl.provider["id"], "model": pl.model, "value": an["result"][fld]}
-                      for pl, an in usable]
-            if len({v["value"] for v in values}) > 1:
-                disagreements.append({"field": fld, "values": values})
-        rec_kinds = [{"analysis_id": an["id"], "provider_id": pl.provider["id"], "model": pl.model,
-                      "value": sorted({r["kind"] for r in an["result"]["recommendations"]})} for pl, an in usable]
-        if len({tuple(v["value"]) for v in rec_kinds}) > 1:
-            disagreements.append({"field": "recommendation_kinds", "values": rec_kinds})
-        agreement = len(usable) >= 2 and len({an["result"]["verdict"] for _, an in usable}) == 1
-        summary = {"analyses": [an["id"] for _, an in results], "agreement": agreement, "disagreements": disagreements,
-                   "failed": failed, "targets": [{"provider_id": pl.provider["id"], "model": pl.model, "locality": pl.locality}
-                                                 for pl in plans],
-                   "note": "Each model analysed the same evidence independently; results are shown side by side and never averaged."}
-        lims = ["agreement is true only when at least two analyses succeeded and all verdicts are identical."]
-        if failed:
-            lims.append(f"{len(failed)} of {len(plans)} model(s) failed; see failed.")
-        an = self.ctx.analyses.create(kind="ai.compare", tool=TOOL, investigation_id=inv_id,
-                                      evidence_digest=plans[0].built.evidence_digest, tool_version=prompts.PROMPT_VERSION,
-                                      model=",".join(f"{pl.provider['id']}:{pl.model}" for pl in plans),
-                                      config_digest=digest([pl.config_digest for pl in plans]),
-                                      status="partial" if failed else "completed", result=summary, limitations=lims,
-                                      provenance={"source": "sentinel.ai", "tool": TOOL, "tool_version": prompts.PROMPT_VERSION,
-                                                  "collected_at": iso(self.ctx.clock.now())}, job_id=job.job_id)
-        children = [self.get_analysis(x) for x in summary["analyses"]]
-        known = all(c["usage"]["price_known"] for c in children)
-        self.ctx.db.execute(
-            "INSERT INTO ai_analyses(analysis_id, kind, investigation_id, provider_id, provider_name, locality, model, mode,"
-            " prompt_version, output_schema_version, context_digest, cache_key, cached, cache_source_id, input_tokens, output_tokens,"
-            " cost, price_known, usage_estimated, attempts, failure, validation, transfer, created_at)"
-            " VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,NULL,0,NULL,?,?,?,?,?,0,NULL,NULL,NULL,?)",
-            (an["id"], "ai.compare", inv_id, "mixed" if cloud and len(cloud) < len(plans) else plans[0].locality, an["model"],
-             params.get("mode") or "quick", prompts.PROMPT_VERSION, OUTPUT_SCHEMA_VERSION, plans[0].context_digest,
-             sum(c["usage"]["input_tokens"] for c in children), sum(c["usage"]["output_tokens"] for c in children),
-             round(sum(c["usage"]["cost"] or 0.0 for c in children), 6) if known else None, int(known),
-             int(any(c["usage"]["estimated"] for c in children)), an["created_at"]))
-        job.add_result_ref("analysis", an["id"])
-        if failed:
-            job.mark_partial(f"{len(failed)} model(s) failed")
-        return {"comparison_id": an["id"], **summary}
 
     def stored_models(self, provider_id):
         """Last discovered model list from storage only (never contacts the provider)."""

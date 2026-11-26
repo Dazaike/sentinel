@@ -20,6 +20,9 @@ from sentinel.foundation.errors import ApiError, FeatureUnavailable, NotFound, V
 from sentinel.foundation.outbound import address_problem
 from sentinel.foundation.util import SCHEMA_VERSION, dumps, iso, loads, new_id
 
+from . import estimate as est
+from .validation import clean_text
+
 KIND = "openai_compatible"
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@+-]{1,200}\Z")  # \Z, not $: $ also matches before a trailing newline
 API_KEY_RE = re.compile(r"[\x21-\x7e]{1,1024}")  # same rule as schemas.PROVIDER.api_key (used with fullmatch)
@@ -29,6 +32,7 @@ MAX_CHAT_RESPONSE_BYTES = 1024 * 1024
 MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_CONTENT_CHARS = 200_000
 MAX_MODELS = 500
+MAX_REASONING_CHARS = 20_000
 
 
 def credential_name(provider_id):
@@ -90,14 +94,22 @@ class ChatResult:
     output_tokens: Optional[int]
     http_status: int
     duration_ms: int
+    # Reasoning (untrusted model output; never fed back into prompts, never used for validation or approvals).
+    reasoning_text: Optional[str] = None  # sanitized, capped; None when the provider returned none
+    reasoning_truncated: bool = False
+    reasoning_tokens: Optional[int] = None
+    reasoning_effort: Optional[str] = None  # the ``reasoning_effort`` value that was actually sent
+    reasoning_rejected: bool = False  # the provider answered 400 naming the parameter; the call was repeated without it
 
 
 class ProviderFailure(Exception):
-    """A provider call failed. ``code`` is the analysis failure reason; ``job_error`` is the ApiError a job raises."""
+    """A provider call failed. ``code`` is the analysis failure reason; ``job_error`` is the ApiError a job raises.
+    ``detail`` is the lowercased start of the provider's error body, used only to recognise a rejected parameter; it is
+    never stored or returned."""
 
-    def __init__(self, code, message, job_error, http_status=None):
+    def __init__(self, code, message, job_error, http_status=None, detail=""):
         super().__init__(message)
-        self.code, self.message, self.job_error, self.http_status = code, message, job_error, http_status
+        self.code, self.message, self.job_error, self.http_status, self.detail = code, message, job_error, http_status, detail
 
 
 HTTP_REASONS = {401: "provider_auth_failed", 403: "provider_auth_failed", 404: "provider_model_not_found",
@@ -300,15 +312,29 @@ class OpenAICompatibleAdapter:
             code = HTTP_REASONS.get(resp.status, "provider_error")
             msg = f"the provider answered HTTP {resp.status}"
             raise ProviderFailure(code, msg, ApiError("upstream_error", msg, details={"reason": code, "http_status": resp.status}),
-                                  resp.status)
+                                  resp.status, detail=resp.body[:2000].decode("utf-8", "replace").lower())
         return resp, ms
 
-    def chat(self, provider, model, messages, *, max_tokens, purpose, request_id=None):
+    def chat(self, provider, model, messages, *, max_tokens, purpose, reasoning="off", request_id=None):
+        """One chat completion. ``reasoning`` != ``off`` adds ``reasoning_effort``; when the provider answers HTTP 400
+        naming that parameter the call is repeated ONCE without it and the result has ``reasoning_rejected=True``."""
         body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": int(max_tokens), "stream": False}
         if provider["json_mode"]:
             body["response_format"] = {"type": "json_object"}
-        resp, ms = self._send(provider, "POST", "/chat/completions", purpose=purpose, body=body,
-                              max_bytes=MAX_CHAT_RESPONSE_BYTES, request_id=request_id)
+        effort, rejected = est.REASONING_EFFORT[est.normalize_reasoning(reasoning)], False
+        while True:
+            if effort:
+                body["reasoning_effort"] = effort
+            try:
+                resp, ms = self._send(provider, "POST", "/chat/completions", purpose=purpose, body=body,
+                                      max_bytes=MAX_CHAT_RESPONSE_BYTES, request_id=request_id)
+                break
+            except ProviderFailure as pf:
+                if not (effort and pf.http_status == 400 and "reasoning" in pf.detail):
+                    raise
+                body.pop("reasoning_effort", None)
+                effort, rejected = None, True
+        sent_effort = body.get("reasoning_effort")
         bad = ProviderFailure("bad_response", "the provider response is not an OpenAI-compatible chat completion",
                               ApiError("upstream_error", "the provider response is not an OpenAI-compatible chat completion",
                                        details={"reason": "bad_response"}), resp.status)
@@ -326,8 +352,15 @@ class OpenAICompatibleAdapter:
             raise bad
         usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
         finish = choice.get("finish_reason") if isinstance(choice.get("finish_reason"), str) else None
+        message = choice["message"]
+        text = next((message[k] for k in ("reasoning_content", "reasoning") if isinstance(message.get(k), str) and message[k].strip()), None)
+        details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
         return ChatResult(content[:MAX_CONTENT_CHARS], finish[:40] if finish else None, _count(usage.get("prompt_tokens")),
-                          _count(usage.get("completion_tokens")), resp.status, ms)
+                          _count(usage.get("completion_tokens")), resp.status, ms,
+                          reasoning_text=clean_text(text[:MAX_REASONING_CHARS]) or None if text else None,
+                          reasoning_truncated=bool(text) and len(text) > MAX_REASONING_CHARS,
+                          reasoning_tokens=_count(details.get("reasoning_tokens")), reasoning_effort=sent_effort,
+                          reasoning_rejected=rejected)
 
     def list_models(self, provider, *, purpose, request_id=None):
         """Returns ``(models, skipped, http_status, duration_ms)``; ids are validated, never trusted blindly."""

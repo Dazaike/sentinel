@@ -1,13 +1,15 @@
 import type { ReactNode } from "react"
 import { SevBadge } from "@/components/sev"
 import { AiPanel } from "@/features/analysis/AiPanel"
-import { AnalysisMeta, VerdictView } from "@/features/analysis/views"
+import { AnalysisMeta, VerdictView, type Recommendation } from "@/features/analysis/views"
 import { JobStateTag } from "@/features/analysis/JobProgress"
 import { ErrorNotice, H3, Loading, Muted, Tag } from "@/features/shared/kit"
 import { fmtTime } from "@/lib/format"
 import { analysisFreshness, TRUST_LABEL, type Freshness } from "@/lib/v1/present"
 import { analysisResult, TRUST_CLASSES, type Analysis, type Evidence, type Investigation, type Job } from "@/lib/v1/types"
 import type { V1Error } from "@/lib/v1/errors"
+import { searchQuestion } from "./triage"
+import { FolderResults, SearchResults } from "./TriageViews"
 
 function Card({ title, children, aside }: { title: string; children: ReactNode; aside?: ReactNode }) {
   return (
@@ -69,6 +71,7 @@ function AiCard({
   error,
   loading,
   onEvidence,
+  onRecommendation,
 }: {
   analyses: Analysis[]
   evidence: Evidence[]
@@ -76,6 +79,7 @@ function AiCard({
   error: V1Error | null
   loading: boolean
   onEvidence: (id: string) => void
+  onRecommendation?: (r: Recommendation) => void
 }) {
   // Latest explain analysis that produced a result; failed ones are listed with their reason instead.
   const explains = analyses.filter((a) => a.kind === "ai.explain")
@@ -105,7 +109,7 @@ function AiCard({
       {latest && r && (
         <>
           {r.kind === "verdict" ? (
-            <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={new Set(evidence.map((e) => e.id))} />
+            <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={new Set(evidence.map((e) => e.id))} onRecommendation={onRecommendation} />
           ) : (
             <p className="text-xs text-high">The stored result did not pass validation and is not shown{r.kind === "invalid" ? ` (${r.error})` : ""}.</p>
           )}
@@ -169,6 +173,8 @@ export function OverviewTab({
   aiLoading,
   onEvidence,
   onAnalysis,
+  onRecommendation,
+  onChanged,
 }: {
   inv: Investigation
   evidence: Evidence[]
@@ -179,17 +185,35 @@ export function OverviewTab({
   aiLoading: boolean
   onEvidence: (id: string) => void
   onAnalysis: () => void
+  onRecommendation?: (r: Recommendation) => void
+  /** Called after a triage job finished or was restarted. */
+  onChanged: () => void
 }) {
+  const triage = inv.target.type === "search" || inv.target.type === "folder"
   return (
     <div className="grid gap-3">
-      <p className="text-[11px] text-muted-foreground">Rule severity comes from Sentinel's deterministic rules. The AI verdict is a separate, qualitative second opinion.</p>
+      {inv.target.type === "search" && <SearchResults inv={inv} evidence={evidence} onChanged={onChanged} />}
+      {inv.target.type === "folder" && <FolderResults inv={inv} evidence={evidence} onChanged={onChanged} />}
+      <p className="text-[11px] text-muted-foreground">
+        {triage
+          ? "Results are leads gathered by Sentinel's fixed rules. The AI can explain them below; it is a separate, qualitative second opinion."
+          : "Rule severity comes from Sentinel's deterministic rules. The AI verdict is a separate, qualitative second opinion."}
+      </p>
       <div className="grid gap-3 xl:grid-cols-2">
-        <RuleSeverityCard inv={inv} />
+        {!triage && <RuleSeverityCard inv={inv} />}
         <Completeness evidence={evidence} />
       </div>
-      <AiCard analyses={analyses} evidence={evidence} digests={digests} error={aiError} loading={aiLoading} onEvidence={onEvidence} />
+      <AiCard analyses={analyses} evidence={evidence} digests={digests} error={aiError} loading={aiLoading} onEvidence={onEvidence} onRecommendation={onRecommendation} />
       <Card title="Ask the AI">
-        <AiPanel investigationId={inv.id} analyses={analyses} onAnalysis={onAnalysis} onEvidence={onEvidence} known={new Set(evidence.map((e) => e.id))} />
+        <AiPanel
+          investigationId={inv.id}
+          onAnalysis={onAnalysis}
+          onEvidence={onEvidence}
+          known={new Set(evidence.map((e) => e.id))}
+          initialQuestion={inv.target.type === "search" ? searchQuestion(inv) : undefined}
+          webQuery={inv.target.label}
+          onChanged={onChanged}
+        />
       </Card>
       {jobs.length > 0 && (
         <section aria-label="Jobs">

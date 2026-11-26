@@ -5,7 +5,7 @@ import { SevBadge } from "@/components/sev"
 import { Input } from "@/components/ui/input"
 import { CopyValue, DL, ErrorNotice, H3, JsonText, Loading, Muted, nativeSelectClass, Tag } from "@/features/shared/kit"
 import { useV1Query } from "@/features/shared/useV1"
-import { VerdictView } from "@/features/analysis/views"
+import { VerdictView, type Recommendation } from "@/features/analysis/views"
 import { fmtTime } from "@/lib/format"
 import { getAnalysis } from "@/lib/v1/api"
 import { cacheState, providerSourceHref, TRUST_HINT, TRUST_LABEL, VERDICT_LABEL } from "@/lib/v1/present"
@@ -149,7 +149,17 @@ function IntelResults({ results }: { results: unknown[] }) {
   )
 }
 
-function AiInterpretationView({ e, onEvidence, known }: { e: Evidence; onEvidence?: (id: string) => void; known?: Set<string> }) {
+function AiInterpretationView({
+  e,
+  onEvidence,
+  known,
+  onRecommendation,
+}: {
+  e: Evidence
+  onEvidence?: (id: string) => void
+  known?: Set<string>
+  onRecommendation?: (r: Recommendation) => void
+}) {
   const ai = aiInterpretation(e)
   const [open, setOpen] = useState(false)
   const full = useV1Query(open && ai ? `analysis:${ai.analysis_id}` : null, (signal) => getAnalysis(ai!.analysis_id, { signal }))
@@ -189,7 +199,7 @@ function AiInterpretationView({ e, onEvidence, known }: { e: Evidence; onEvidenc
       ) : !full.data ? (
         <Loading label="Loading analysis…" />
       ) : r?.kind === "verdict" ? (
-        <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={known} />
+        <VerdictView v={r.value} onEvidence={onEvidence} knownEvidence={known} onRecommendation={onRecommendation} />
       ) : (
         <p className="text-xs text-high">The analysis result did not pass validation and is not shown.</p>
       )}
@@ -197,7 +207,19 @@ function AiInterpretationView({ e, onEvidence, known }: { e: Evidence; onEvidenc
   )
 }
 
-export function EvidenceCard({ e, focused, onEvidence, known }: { e: Evidence; focused?: boolean; onEvidence?: (id: string) => void; known?: Set<string> }) {
+export function EvidenceCard({
+  e,
+  focused,
+  onEvidence,
+  known,
+  onRecommendation,
+}: {
+  e: Evidence
+  focused?: boolean
+  onEvidence?: (id: string) => void
+  known?: Set<string>
+  onRecommendation?: (r: Recommendation) => void
+}) {
   const ref = useRef<HTMLElement>(null)
   useEffect(() => {
     if (focused) {
@@ -244,7 +266,7 @@ export function EvidenceCard({ e, focused, onEvidence, known }: { e: Evidence; f
       )}
       {intel && <IntelResults results={intel.results} />}
       {data && <Citations data={data} />}
-      {e.kind === "ai.interpretation" && <AiInterpretationView e={e} onEvidence={onEvidence} known={known} />}
+      {e.kind === "ai.interpretation" && <AiInterpretationView e={e} onEvidence={onEvidence} known={known} onRecommendation={onRecommendation} />}
       {e.limitations.length > 0 && (
         <div className="my-2">
           <div className="mb-0.5 text-[11px] text-muted-foreground">Limitations</div>
@@ -273,12 +295,14 @@ export function EvidenceTab({
   latestVerdict,
   focus,
   onEvidence,
+  onRecommendation,
 }: {
   evidence: Evidence[]
   total: number | null
   latestVerdict: Verdict | null
   focus: string | null
   onEvidence: (id: string) => void
+  onRecommendation?: (r: Recommendation) => void
 }) {
   const [trust, setTrust] = useState<"" | TrustClass>("")
   const [q, setQ] = useState("")
@@ -358,7 +382,11 @@ export function EvidenceTab({
           Show superseded
         </ToggleLabel>
       </div>
-      {rows.length ? rows.slice(0, limit).map((e) => <EvidenceCard key={e.id} e={e} focused={focus === e.id} onEvidence={onEvidence} known={known} />) : <Muted>No evidence matches.</Muted>}
+      {rows.length ? (
+        rows.slice(0, limit).map((e) => <EvidenceCard key={e.id} e={e} focused={focus === e.id} onEvidence={onEvidence} known={known} onRecommendation={onRecommendation} />)
+      ) : (
+        <Muted>No evidence matches.</Muted>
+      )}
       {rows.length > limit && (
         <button type="button" className="justify-self-start text-xs text-info hover:underline" onClick={() => setShown(limit + PAGE)}>
           Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit} remaining

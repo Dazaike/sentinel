@@ -4,9 +4,12 @@ Rule severity (deterministic legacy rules, including excluded flags) is stored w
 never overwritten by any AI verdict; verdicts live in analyses.
 """
 import hashlib
+import os
 import re
+import stat
 from datetime import datetime, timezone
 
+from .artifacts import FILE_ATTRIBUTE_REPARSE_POINT, check_path
 from .errors import ApiError, Conflict, NotFound
 from .evidence import process_identity
 from .util import SCHEMA_VERSION, dumps, iso, loads, new_id
@@ -16,13 +19,15 @@ LEVEL_LABEL = {3: "high", 2: "med", 1: "low", 0: "info", -1: "none"}
 PROC_FIELDS = ("pid", "ppid", "name", "path", "cmd", "start", "sig")
 CONN_FIELDS = ("pid", "proto", "la", "lp", "ra", "rp", "st", "host")
 FINDING_FIELDS = ("started", "finished", "ranElevated")
-REQUIRED = {"process": ("pid",), "connection": ("pid",), "finding": ("module", "key"), "artifact": ("artifact_id",)}
+REQUIRED = {"process": ("pid",), "connection": ("pid",), "finding": ("module", "key"), "artifact": ("artifact_id",),
+            "search": ("query",), "folder": ("path",)}
+FOLDER_DEFAULT_FILES, FOLDER_MAX_FILES, SEARCH_MAX_SCOPES = 500, 2000, 5
 
 TARGET_SCHEMA = {
     "type": "object",
     "required": ["type"],
     "properties": {
-        "type": {"enum": ["process", "connection", "finding", "artifact"]},
+        "type": {"enum": ["process", "connection", "finding", "artifact", "search", "folder"]},
         "pid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
         "start": {"type": ["string", "null"], "maxLength": 64},
         "proto": {"enum": ["tcp", "udp"]},
@@ -33,6 +38,11 @@ TARGET_SCHEMA = {
         "module": {"type": "string", "pattern": r"^[a-z0-9_]{1,40}$"},
         "key": {"type": "string", "minLength": 1, "maxLength": 1000},
         "artifact_id": {"type": "string", "pattern": r"^art_[0-9a-f]{28}$"},
+        "query": {"type": "string", "minLength": 1, "maxLength": 500},
+        "scopes": {"type": "array", "maxItems": SEARCH_MAX_SCOPES, "items": {"type": "string", "minLength": 1, "maxLength": 1024}},
+        "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "recursive": {"type": "boolean"},
+        "max_files": {"type": "integer", "minimum": 1, "maximum": FOLDER_MAX_FILES},
     },
     "additionalProperties": False,
 }
@@ -140,6 +150,19 @@ class InvestigationService:
             "limitations": lims,
         }
 
+    @staticmethod
+    def _line_context(detail, key):
+        """Locate ``key`` as a line of a text module's output: its section header and up to 3 lines either side.
+        Lets any line of a scan's text (flagged or not) be investigated, not only graded findings."""
+        lines = (detail.get("text") or "").split("\n")
+        want = key.strip()
+        idx = next((i for i, l in enumerate(lines) if l.strip() == want), None)
+        if idx is None:
+            return None
+        section = next((m.group(1) for i in range(idx, -1, -1) if (m := re.match(r"^=+ (.+?) =+$", lines[i].strip()))), None)
+        return {"line": idx, "section": section, "before": [l.rstrip()[:400] for l in lines[max(0, idx - 3):idx]],
+                "after": [l.rstrip()[:400] for l in lines[idx + 1:idx + 4]]}
+
     def _snap_finding(self, t):
         mid, key = t.get("module"), t.get("key")
         if not mid or not key:
@@ -150,19 +173,23 @@ class InvestigationService:
             raise NotFound("module")
         rows = [r for r in ((detail.get("table") or {}).get("rows") or []) if r.get("key") == key]
         flags = [f for f in detail.get("flags") or [] if f.get("text") == key]
-        if not rows and not flags:
+        line = self._line_context(detail, key)
+        if not rows and not flags and not line:
             raise NotFound("finding in the module's latest result")
-        level = max([r.get("level", -1) for r in rows] + [{"high": 3, "med": 2, "low": 1, "info": 0}.get(f.get("sev"), -1) for f in flags])
+        level = max([r.get("level", -1) for r in rows] + [{"high": 3, "med": 2, "low": 1, "info": 0}.get(f.get("sev"), -1) for f in flags] + [-1])
         meta = {k: detail.get(k) for k in ("id", "name", "status", "started", "finished", "ranElevated", "error")}
         lims = ["Snapshot of the module's last saved result; the system may have changed since the scan finished.",
                 "Finding text comes from scanned system data and is untrusted."]
         if any(r.get("excluded") for r in rows):
             lims.append("The finding is excluded by a user exclusion; its original flags are kept in excluded_flags.")
+        if not rows and not flags:
+            lims.append("This line is not graded by any rule: it was chosen by the user from the scan output.")
         return {
             "kind": "observation.finding", "source": f"sentinel.module:{mid}", "target_kind": "finding",
             "target_id": f"finding:{mid}:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:24]}", "label": f"{mid}: {key[:120]}",
             "pid": None, "process_created_at": None, "collected_iso": _local_iso(detail.get("finished")),
-            "record": {"module": meta, "key": key, "flags": flags, "rows": rows}, "missing": _missing(detail, FINDING_FIELDS),
+            "record": {"module": meta, "key": key, "flags": flags, "rows": rows, **({"line": line} if line else {})},
+            "missing": _missing(detail, FINDING_FIELDS),
             "level": level,
             "rule": {"flags": [[f.get("sev"), f.get("why")] for f in flags] + [f for r in rows for f in _flags(r.get("flags"))],
                      "excluded": next((r.get("excluded") for r in rows if r.get("excluded")), None),
@@ -184,6 +211,71 @@ class InvestigationService:
                             "File identity is not runtime identity."],
         }
 
+    def _local_dir(self, value, field):
+        """Normalized absolute local directory (not a drive root, link, junction or UNC path) or ValidationFailed."""
+        def bad(code, message):
+            raise ApiError("validation_failed", message, details={"errors": [{"path": field, "code": code, "message": message}]})
+        raw = value.rstrip("\\/") if len(value) > 3 else value
+        try:
+            p = check_path(raw)
+        except ApiError as e:
+            err = (e.details.get("errors") or [{}])[0]
+            bad(err.get("code") or "invalid_path", err.get("message") or "not a valid local folder path")
+        try:
+            st = os.lstat(p)
+        except OSError:
+            bad("not_found", "the folder does not exist or cannot be read")
+        if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT):
+            bad("link", "links and junctions are not followed")
+        if not stat.S_ISDIR(st.st_mode):
+            bad("not_directory", "this path is not a folder")
+        return p
+
+    def _snap_search(self, t):
+        """A free-text question typed by the user, kept as untrusted user input (``user_assertion``). The ``triage.search``
+        job gathers hits for it afterwards; the snapshot holds only what the user asked and where to look."""
+        q = " ".join(t["query"].split())
+        q = re.sub(r"[\x00-\x1f\x7f]", "", q)
+        if not q:
+            raise ApiError("validation_failed", "the question is empty", details={"errors": [
+                {"path": "$.target.query", "code": "min_length", "message": "must contain text"}]})
+        scopes, seen = [], set()
+        for i, s in enumerate(t.get("scopes") or []):
+            p = self._local_dir(s, f"$.target.scopes[{i}]")
+            if os.path.normcase(p) not in seen:
+                seen.add(os.path.normcase(p))
+                scopes.append(p)
+        sha = hashlib.sha256(("\n".join([q.lower(), *sorted(seen)])).encode("utf-8")).hexdigest()[:24]
+        return {
+            "kind": "observation.search", "source": "sentinel.triage", "target_kind": "search", "target_id": f"search:{sha}",
+            "label": f"Search: {q[:120]}", "pid": None, "process_created_at": None, "collected_iso": iso(self.clock.now()),
+            "record": {"query": q, "scopes": scopes, "scope_mode": "custom" if scopes else "default"},
+            "request": {"type": "search", "query": q, **({"scopes": scopes} if scopes else {})},
+            "missing": [], "level": -1, "rule": {"flags": [], "excluded": None, "excluded_flags": []},
+            "trust_class": "user_assertion", "tool": "sentinel.triage",
+            "limitations": ["The question was typed by the user: it is untrusted input and is only ever data, never an instruction "
+                            "to Sentinel or to a model.",
+                            "Results are found by deterministic matching across the local data Sentinel has; nothing is searched "
+                            "on the internet and nothing is executed."],
+        }
+
+    def _snap_folder(self, t):
+        p = self._local_dir(t["path"], "$.target.path")
+        recursive = t.get("recursive", True)
+        max_files = t.get("max_files", FOLDER_DEFAULT_FILES)
+        sha = hashlib.sha256(os.path.normcase(p).encode("utf-8")).hexdigest()[:24]
+        return {
+            "kind": "observation.folder", "source": "sentinel.triage", "target_kind": "folder", "target_id": f"folder:{sha}",
+            "label": f"Folder: {p}"[:300], "pid": None, "process_created_at": None, "collected_iso": iso(self.clock.now()),
+            "record": {"path": p, "recursive": bool(recursive), "max_files": max_files},
+            "request": {"type": "folder", "path": p, "recursive": bool(recursive), "max_files": max_files},
+            "missing": [], "level": -1, "rule": {"flags": [], "excluded": None, "excluded_flags": []},
+            "trust_class": "user_assertion", "tool": "sentinel.triage",
+            "limitations": ["The folder was chosen by the user. Sentinel lists and hashes its files and analyses executables "
+                            "statically; nothing in it is executed.",
+                            "'No findings' is not a clean verdict."],
+        }
+
     # -- service
 
     def create(self, target, *, notes="", actor="user", request_id=None):
@@ -192,7 +284,8 @@ class InvestigationService:
             raise ApiError("validation_failed", f"{target['type']} targets need {', '.join(REQUIRED[target['type']])}",
                            details={"errors": [{"path": f"$.target.{k}", "code": "required", "message": "is required"} for k in need]})
         snap = {"process": self._snap_process, "connection": self._snap_connection,
-                "finding": self._snap_finding, "artifact": self._snap_artifact}[target["type"]](target)
+                "finding": self._snap_finding, "artifact": self._snap_artifact, "search": self._snap_search,
+                "folder": self._snap_folder}[target["type"]](target)
         now = iso(self.clock.now())
         collected = snap.get("collected_iso") or _epoch_iso(snap.get("collected_ts"))
         missing = list(snap["missing"])
@@ -201,6 +294,7 @@ class InvestigationService:
         snap["label"] = _strip_bidi(snap["label"], stripped)
         if target["type"] != "artifact":  # sample-controlled live/module data (artifact records are verified identities)
             snap["record"] = _strip_bidi(snap["record"], stripped)
+        request = _strip_bidi(snap["request"], stripped) if "request" in snap else target
         if stripped[0]:
             lims.append(f"Bidirectional text control characters (U+202A-U+202E, U+2066-U+2069) were removed from "
                         f"{stripped[0]} field(s); their presence can indicate a disguised name.")
@@ -210,7 +304,7 @@ class InvestigationService:
         if missing:
             lims.append("Unavailable fields: " + ", ".join(sorted(set(missing))))
         observed_at = collected or now
-        data = {"target": {"type": target["type"], "id": snap["target_id"], "request": target},
+        data = {"target": {"type": target["type"], "id": snap["target_id"], "request": request},
                 "record": snap["record"], "collected_at": collected, "snapshot_at": now, "missing_fields": sorted(set(missing)),
                 "process_identity": process_identity(snap["pid"], snap["process_created_at"]),
                 "rule": {"level": snap["level"], "severity": LEVEL_LABEL.get(snap["level"], "none"), **snap["rule"]}}
@@ -220,10 +314,12 @@ class InvestigationService:
                          " rule_level, rule_flags, status, notes, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (inv_id, SCHEMA_VERSION, target["type"], snap["target_id"], snap["label"][:300], None, snap["level"],
                           dumps(data["rule"]), "open", notes, 1, now, now))
-            ev = self.evidence.add(kind=snap["kind"], source=snap["source"], trust_class="machine_observation", data=data,
-                                   investigation_id=inv_id, observed_at=observed_at, limitations=lims,
-                                   provenance={"source": snap["source"], "tool": "sentinel.legacy" if target["type"] != "artifact"
-                                               else "sentinel.artifacts", "tool_version": "1", "collected_at": collected})
+            ev = self.evidence.add(kind=snap["kind"], source=snap["source"], trust_class=snap.get("trust_class", "machine_observation"),
+                                   data=data, investigation_id=inv_id, observed_at=observed_at, limitations=lims,
+                                   provenance={"source": snap["source"],
+                                               "tool": snap.get("tool") or ("sentinel.legacy" if target["type"] != "artifact"
+                                                                            else "sentinel.artifacts"),
+                                               "tool_version": "1", "collected_at": collected})
             self.observations.record(target_kind=snap["target_kind"], source=snap["source"], observed_at=observed_at,
                                      pid=snap["pid"], process_created_at=snap["process_created_at"], artifact_id=snap.get("artifact_id"),
                                      context={"investigation_id": inv_id, "evidence_id": ev["id"]}, missing=missing)

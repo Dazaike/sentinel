@@ -385,7 +385,7 @@ class WorkerIsolationTests(unittest.TestCase):
 
 
 class SubprocessSourceScanTests(unittest.TestCase):
-    """Every process-creation API under sentinel/: only staticanalysis/runner.py may start processes, shell=False."""
+    """Every process-creation API under sentinel/: only staticanalysis/runner.py, sandbox/host.py (allow-listed tools) and agent/service.py (the user-enabled autonomous agent, runs omp) may start processes, shell=False."""
 
     EXEC_ATTRS = {"system", "popen", "startfile", "spawnl", "spawnle", "spawnlp", "spawnv", "spawnve", "spawnvp",
                   "execv", "execve", "execl", "execlp", "execvp", "posix_spawn", "ShellExecuteW", "ShellExecuteA",
@@ -417,12 +417,13 @@ class SubprocessSourceScanTests(unittest.TestCase):
                             found.append((rel, node.lineno, f"{base}.{fn.attr}", shell))
         return found
 
-    def test_ok_only_runner_creates_processes_with_shell_false(self):
+    def test_ok_only_sanctioned_modules_create_processes_with_shell_false(self):
         found = self.scan()
-        calls = [f for f in found if not f[2].startswith(("import", "from"))]
-        self.assertEqual({(f[0], f[2]) for f in calls}, {("staticanalysis/runner.py", "subprocess.Popen")}, found)
-        self.assertEqual([f[3] for f in calls], [False])
-        self.assertEqual({f[0] for f in found if f[2].startswith(("import", "from"))}, {"staticanalysis/runner.py"})
+        calls = sorted((f for f in found if not f[2].startswith(("import", "from"))), key=lambda f: (f[0], f[1]))
+        self.assertEqual([(f[0], f[2]) for f in calls], [("agent/service.py", "subprocess.Popen"), ("agent/service.py", "subprocess.run"),
+                                                          ("sandbox/host.py", "subprocess.run"), ("staticanalysis/runner.py", "subprocess.Popen")], found)
+        self.assertEqual([f[3] for f in calls], [False, False, False, False])
+        self.assertEqual({f[0] for f in found if f[2].startswith(("import", "from"))}, {"staticanalysis/runner.py", "sandbox/host.py", "agent/service.py"})
 
 
 # -- app-level: tool pinning, BatBadBut, cache, TOCTOU, never-executes ----------------------------------------------

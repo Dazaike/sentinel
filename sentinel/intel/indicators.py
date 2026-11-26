@@ -19,6 +19,7 @@ _HEX64 = re.compile(r"^[0-9a-fA-F]{64}\Z")
 _LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 _BAD_CHARS = re.compile(r"[\x00-\x20\x7f-\x9f\\\"<>^`{|}\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
 _TEXT_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]")
+_PATHLIKE = re.compile(r"(?i)\b[a-z]:[\\/]|\\\\|%[a-z_]+%|[\\/]users[\\/]")
 # Special-use / private-namespace TLDs: never publicly resolvable, so a lookup could only leak internal names.
 SPECIAL_TLDS = frozenset({"localhost", "local", "localdomain", "internal", "intranet", "lan", "home", "corp", "private",
                           "arpa", "test", "invalid", "example", "onion", "alt"})
@@ -180,7 +181,11 @@ def normalize(item, redactor=None):
     if t == "ip":
         return {"type": t, "value": normalize_ip(v)}
     if t == "text":
-        return {"type": t, "value": normalize_text(v)}
+        val = normalize_text(v)
+        if _PATHLIKE.search(val) or (redactor is not None and redactor.text(val)[1]):
+            raise IndicatorError("sensitive_text", "research text looks private (file path, user or computer name, credentials, "
+                                                   "email or private address); search for the file name or hash instead")
+        return {"type": t, "value": val}
     kind, val = normalize_url(v, item.get("mode") or "host")
     if kind != "url":
         return {"type": kind, "value": val, "derived_from": "url"}

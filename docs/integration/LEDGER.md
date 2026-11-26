@@ -30,6 +30,7 @@ Only the lead edits this file. Agents read it; they propose changes in their han
 | `sentinel/deep/**` | Agent 6 | Ghidra adapter, functions, references, comparison |
 | `sentinel/sandbox/**` | Agent 7 | backends, preflight, sessions, telemetry, reports |
 | `sentinel/history/**` | Agent 9 | timeline, baselines, graph, watchlists, replay, export |
+| `sentinel/triage/**`, `tests/triage/**`, `docs/api/triage.md` | triage slice | `search` and `folder` investigations (open-ended questions, folder analysis); migration 800 also widens the foundation `target_type` CHECK; see `docs/api/triage.md` |
 | `tests/__init__.py`, `tests/support/**` | Agent 1 | shared fixtures: temp DB, fake legacy bridge, fake outbound transport, in-process test client |
 | `tests/<pkg>/**` | owner of `<pkg>` | `tests/legacy/**` = Agent 1 |
 | `ui/src/features/**`, `ui/src/lib/v1/**`, Explain hooks in `ui/src/components/Inspector.tsx` and views, root nav/composition (`App.tsx`, `Chrome.tsx`, `View` type in `lib/types.ts`) | Agent 8 | Root composition **delegated to Agent 8** by lead (single frontend owner). No backend edits. |
@@ -43,7 +44,7 @@ Only the lead edits this file. Agents read it; they propose changes in their han
 
 Each package exposes `MIGRATIONS = [(version:int, name:str, sql:str), ...]` in `sentinel/<pkg>/migrations.py`. Runner applies all registered migrations in ascending version order, each in its own transaction, recorded in `schema_migrations`. Foreign keys may reference foundation tables only.
 
-foundation 1–99 · ai 100–199 · intel 200–299 · staticanalysis 300–399 · rules 400–499 · deep 500–599 · sandbox 600–699 · history 700–799.
+foundation 1–99 · ai 100–199 · intel 200–299 · staticanalysis 300–399 · rules 400–499 · deep 500–599 · sandbox 600–699 · history 700–799 · triage 800–899.
 
 ## 4. Composition contract (frozen; Agent 1 implements the mechanism)
 
@@ -123,13 +124,13 @@ Deep analysis (Agent 6, `sentinel/deep`, migrations 500–599). Tool health live
 - Evidence: `deep.functions`, `deep.comparison`. Pseudocode is stored locally under the key `pseudocode`; it is never part of evidence `data` unless the user selected functions via `POST /deep/functions/share {investigation_id, artifact_id, function_ids, approval_id?}`. AI context strips `deep.*` today (Agent 2); cloud transfer of code would need `deep.code_transfer` approval and an AI change — out of scope for this release unless both sides are tested.
 - Deep additions accepted by lead: `GET /decompilations/:id`, `GET /references/:id`, `GET /comparisons`, `include_pseudocode` on `POST /deep/functions/share`, `capability` filter on function search. `deep.code_transfer` and `deep.reference_fetch` are disabled at package init (no binders). No .NET adapter (`deep.dotnet` unavailable).
 
-Sandbox (Agent 7, `sentinel/sandbox`, migrations 600–699). **Execution disabled in this release** unless containment is independently verified (it will not be, in this environment).
+Sandbox (Agent 7, `sentinel/sandbox`, migrations 600–699). **Execution is live for Sandboxie-Plus** (one dedicated box `SentinelLab`, network off, never as administrator), gated at run time by `service.gate()`: installed, engine running, box configuration read back and equal to the locked-down spec, the `sandbox.shared_kernel_ack` setting accepted, and the `sandbox.start` policy enabled. Sentinel verifies configuration; it does not claim VM-grade isolation (shared host kernel). Windows Sandbox is detection-only. Full contract: `docs/api/sandbox.md`.
 - `GET /sandbox/backends` → items `{id, name, installed:bool, version|null, status: unavailable|detected_unverified|verified, execution_enabled:false, checks:[{id, status: pass|fail|unknown, detail}], limitations:[str]}`.
 - `POST /sandbox/preflight {backend_id, artifact_id}` → `{preflight:{id, backend_id, artifact_id, artifact_sha256, config_digest, checks:[...], result: blocked|ready, blockers:[str], expires_at}}` (unknown critical check ⇒ blocked).
 - `POST /sandbox/sessions {preflight_id, duration_s, network:"off"}` → Session `{id, state: prepared|awaiting_approval|running|stopping|stopped|timed_out|failed|interrupted|cleanup_pending|cleaned|blocked, backend_id, artifact_sha256, config_digest, duration_s, network:"off", created_at, ...}`; `GET /sandbox/sessions`, `GET /sandbox/sessions/:id`.
-- `POST /sandbox/sessions/:id/start {approval_id}` (approval `sandbox.start` binds sample hash, backend/config digest, session, duration, timeout behavior); with unverified containment → 503 `feature_unavailable` and nothing runs. `POST /:id/stop` (dedicated session only), `POST /:id/cleanup {approval_id}` (`sandbox.cleanup`), `GET /sandbox/sessions/:id/events?after=`, `GET /sandbox/sessions/:id/report`.
+- `POST /sandbox/sessions/:id/start {approval_id}` (approval `sandbox.start` binds sample hash, backend/config digest, session, duration, timeout behavior); any unmet gate step → 409/503 with the plain reason and a `fix` hint, and nothing runs. `POST /:id/stop` (dedicated session only), `POST /:id/cleanup {approval_id}` (`sandbox.cleanup`), `GET /sandbox/sessions/:id/events?after=`, `GET /sandbox/sessions/:id/report`. Setup (user click + `sandbox.setup` approval): `POST /sandbox/setup/start-services`, `POST /sandbox/setup/prepare-box`.
 - Evidence: `sandbox.report` with explicit coverage gaps; "quiet" is never "clean".
-- Sandbox additions accepted by lead: routes `GET /sandbox/status`, `GET /sandbox/preflight/:id`, `POST /sandbox/sessions/:id/reconcile`; session state `starting`. Cleanup of `blocked` sessions (no backend call, finalizes report) accepted. `sandbox.start` stays disabled in `DEFAULT_ACTIONS` (RB-6). `App.close()` now closes package services exposing `close()`.
+- Sandbox additions accepted by lead: routes `GET /sandbox/status`, `GET /sandbox/preflight/:id`, `POST /sandbox/sessions/:id/reconcile`; session state `starting`. Cleanup of `blocked` sessions (no backend call, finalizes report) accepted. `sandbox.start` is enabled in `DEFAULT_ACTIONS`; `sandbox.setup` added. `App.close()` now closes package services exposing `close()`.
 
 History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
 - `GET /investigations/:id/timeline?offset&limit` → `{items:[{id, at, at_quality: observed|collected|estimated|missing, kind, source, summary, evidence_ref, process:{pid, created}|null, relation: same_identity|temporal|null}], gaps:[{from, to, reason}], page}`.
@@ -146,22 +147,22 @@ History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
 
 | Agent | Branch | Worktree | Base |
 |---|---|---|---|
-| 1 Foundation | `agent/01-foundation` | `C:/Users/user/sentinel-wt/a01` | `35cb87b` (merged ff → `b079f33`) |
-| 2 AI explain | `agent/02-ai` | `C:/Users/user/sentinel-wt/a02` | Wave 1 base |
-| 3 Intelligence | `agent/03-intel` | `C:/Users/user/sentinel-wt/a03` | Wave 1 base |
-| 4 Static analysis | `agent/04-static` | `C:/Users/user/sentinel-wt/a04` | Wave 1 base |
-| 5 Rule proposals | `agent/05-rules` | `C:/Users/user/sentinel-wt/a05` | Wave 1 base |
-| 8 Frontend | `agent/08-frontend` | `C:/Users/user/sentinel-wt/a08` (`ui/node_modules` is a junction to the main tree's install; do not `bun install`/add deps) | Wave 1 base |
+| 1 Foundation | `agent/01-foundation` | `<worktrees>/a01` | `35cb87b` (merged ff → `b079f33`) |
+| 2 AI explain | `agent/02-ai` | `<worktrees>/a02` | Wave 1 base |
+| 3 Intelligence | `agent/03-intel` | `<worktrees>/a03` | Wave 1 base |
+| 4 Static analysis | `agent/04-static` | `<worktrees>/a04` | Wave 1 base |
+| 5 Rule proposals | `agent/05-rules` | `<worktrees>/a05` | Wave 1 base |
+| 8 Frontend | `agent/08-frontend` | `<worktrees>/a08` (`ui/node_modules` is a junction to the main tree's install; do not `bun install`/add deps) | Wave 1 base |
 
 **Wave 1 base** = the `main` commit titled `lead: freeze foundation contract for Wave 1` (see `git log`). Foundation interfaces are frozen in `docs/api/foundation.md`; changes go through the lead.
 
-| 7 Sandbox | `agent/07-sandbox` | `C:/Users/user/sentinel-wt/a07` | `35ac244` (intel+AI+rules merged; static/frontend pending) |
-| 9 History | `agent/09-history` | `C:/Users/user/sentinel-wt/a09` | `35ac244` |
-| 6 Deep analysis | `agent/06-deep` | `C:/Users/user/sentinel-wt/a06` | `50d574f` (static merged) |
+| 7 Sandbox | `agent/07-sandbox` | `<worktrees>/a07` | `35ac244` (intel+AI+rules merged; static/frontend pending) |
+| 9 History | `agent/09-history` | `<worktrees>/a09` | `35ac244` |
+| 6 Deep analysis | `agent/06-deep` | `<worktrees>/a06` | `50d574f` (static merged) |
 
 Deviation (lead): Agents 7 and 9 started before static analysis and the frontend finished merging, because neither depends on them (they consume static evidence only as generic evidence rows). Agent 6 (deep) waits for the static merge.
 
-| 10 QA | `agent/10-qa` | `C:/Users/user/sentinel-wt/a10` | `5dd3015` (all backends integrated; frontend pass 2 pending) |
+| 10 QA | `agent/10-qa` | `<worktrees>/a10` | `5dd3015` (all backends integrated; frontend pass 2 pending) |
 
 QA phase 1 (backend/integration) runs in parallel with frontend pass 2; phase 2 (UI audit) starts after the frontend merge.
 

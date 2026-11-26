@@ -1,7 +1,7 @@
 /**
  * Sandbox session detail, events and report (docs/api/sandbox.md). Shared by the Sandbox lab and the investigation
  * Behavior tab. Event fields come from the sandboxed sample's environment and are rendered as plain text only.
- * Nothing here claims containment: execution is disabled in this release and the Start control says why.
+ * Nothing here claims VM-grade isolation: Sandboxie shares the host kernel, and every report keeps "quiet is not clean".
  */
 import { useState } from "react"
 import { PlayIcon, StopIcon } from "@hugeicons/core-free-icons"
@@ -240,11 +240,41 @@ export function EventsList({ sessionId }: { sessionId: string }) {
   )
 }
 
-function ReportPanel({ sessionId }: { sessionId: string }) {
+export function ReportPanel({ sessionId }: { sessionId: string }) {
   const r = useV1Query(`sbr:${sessionId}`, (signal) => getSandboxReport(sessionId, { signal }))
   if (r.error) return <ErrorNotice error={r.error} onRetry={r.reload} />
   if (!r.data) return <Loading label="Loading report…" />
   return <ReportView report={r.data.report} />
+}
+
+/** Approved cleanup of one session: finalizes the report, then removes that session's box contents and staged copy. */
+export function CleanupDialog({ sessionId, open, onOpenChange, onDone }: { sessionId: string; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const [preserve, setPreserve] = useState(true)
+  return (
+    <ApprovalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Clean up this sandbox run?"
+      description="Saves the final report, then deletes the box contents and the staged copy of the file. Requires a single-use sandbox.cleanup approval."
+      acknowledge="I want to clean up this run only."
+      confirmLabel="Approve and clean up"
+      destructive
+      onConfirm={async (c) => {
+        const approval = await issueApproval(draftSandboxCleanup(sessionId, preserve), c)
+        await cleanupSandboxSession(sessionId, { preserveEvents: preserve, approval, confirmation: c })
+        onDone()
+      }}
+    >
+      <label className="flex items-start gap-2 text-xs">
+        <Checkbox checked={preserve} onCheckedChange={(v) => setPreserve(v === true)} className="mt-0.5" />
+        <span>Keep the recorded events (recommended)</span>
+      </label>
+      <details>
+        <summary className="cursor-pointer text-[11px] text-muted-foreground">Approval request (sent exactly as shown)</summary>
+        <JsonText value={{ ...draftSandboxCleanup(sessionId, preserve), confirm: true }} className="mt-1" />
+      </details>
+    </ApprovalDialog>
+  )
 }
 
 function SessionControls({ s, status, onChanged }: { s: SandboxSession; status: SandboxStatus | null; onChanged: () => void }) {
@@ -252,7 +282,6 @@ function SessionControls({ s, status, onChanged }: { s: SandboxSession; status: 
   const act = useAction()
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const [startOpen, setStartOpen] = useState(false)
-  const [preserve, setPreserve] = useState(true)
   const gate = sandboxStartGate(status, s)
   return (
     <div className="grid gap-2">
@@ -304,29 +333,7 @@ function SessionControls({ s, status, onChanged }: { s: SandboxSession; status: 
         </p>
       )}
       {act.error && <ErrorNotice error={act.error} />}
-      <ApprovalDialog
-        open={cleanupOpen}
-        onOpenChange={setCleanupOpen}
-        title="Clean up this sandbox session?"
-        description="Finalizes the report, then removes only this session's tracked sandbox instance. Requires a single-use sandbox.cleanup approval."
-        acknowledge="I want to clean up this session only."
-        confirmLabel="Approve and clean up"
-        destructive
-        onConfirm={async (c) => {
-          const approval = await issueApproval(draftSandboxCleanup(s.id, preserve), c)
-          await cleanupSandboxSession(s.id, { preserveEvents: preserve, approval, confirmation: c })
-          onChanged()
-        }}
-      >
-        <label className="flex items-start gap-2 text-xs">
-          <Checkbox checked={preserve} onCheckedChange={(v) => setPreserve(v === true)} className="mt-0.5" />
-          <span>Keep recorded events (recommended)</span>
-        </label>
-        <details>
-          <summary className="cursor-pointer text-[11px] text-muted-foreground">Approval request (sent exactly as shown)</summary>
-          <JsonText value={{ ...draftSandboxCleanup(s.id, preserve), confirm: true }} className="mt-1" />
-        </details>
-      </ApprovalDialog>
+      <CleanupDialog sessionId={s.id} open={cleanupOpen} onOpenChange={setCleanupOpen} onDone={onChanged} />
       {gate.enabled && (
         <ApprovalDialog
           open={startOpen}

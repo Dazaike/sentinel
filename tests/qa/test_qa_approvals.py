@@ -3,7 +3,7 @@
 Foundation ``sentinel/foundation/{approvals,policy}.py`` plus every owner's binder and consume site, exercised over HTTP
 with the production package set (``sentinel.app.DEFAULT_PACKAGES``). Harmless synthetic fixtures only: FakeTransport /
 FakeResolver for every outbound call, a reversible fake credential protector, the TEST-ONLY sandbox MockBackend with the
-containment gate left CLOSED (nothing is ever executed), ManualClock for expiry.
+containment gate left CLOSED (a failing readiness step; nothing is ever executed), ManualClock for expiry.
 
 ``test_finding_*`` tests assert the secure / contract-expected behavior and FAIL while the finding is open.
 ``test_ok_*`` tests document behavior verified secure (coverage evidence).
@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 from sentinel.app import DEFAULT_PACKAGES
+from sentinel.sandbox import safety
 from sentinel.foundation.jobs import JobType
 from sentinel.foundation.policy import DEFAULT_ACTIONS
 from tests.ai.helpers import API_KEY, CLOUD, CLOUD_IP, LOCAL, FakeProtector, completion, live, verdict
@@ -27,7 +28,7 @@ from tests.sandbox.mock_backend import MockBackend
 from tests.support import AppEnv, FakeLegacyBridge, FakeResolver, FakeTransport, ManualClock, fake_connection, fake_process
 
 ALL = list(DEFAULT_PACKAGES)
-DISABLED = ("ai.binary_transfer", "intel.binary_upload", "sandbox.start", "deep.code_transfer", "deep.reference_fetch")
+DISABLED = ("ai.binary_transfer", "intel.binary_upload", "deep.code_transfer", "deep.reference_fetch")
 PUBLIC = "93.184.216.34"
 VT_KEY = "VTKEY-qa-fixture-0123456789abcdef"
 RESOLVE = {"api.cloud.test": [CLOUD_IP], "www.virustotal.com": [PUBLIC], "mb-api.abuse.ch": [PUBLIC],
@@ -74,7 +75,9 @@ class QaBase(unittest.TestCase):
         self.env.__enter__()
         sbx = self.env.ctx.services["sandbox"]
         sbx.watchdog_interval_s = None
-        sbx.backends = {"mock": MockBackend()}  # TEST-ONLY double; safety.CONTAINMENT_VERIFIED stays False
+        mock_backend = MockBackend()  # TEST-ONLY double whose live readiness fails: the gate stays closed, nothing runs
+        mock_backend.steps = [safety.step("engine_running", "The engine is running", "fail", "QA: the engine is stopped")]
+        sbx.backends = {"mock": mock_backend}
         bad = [p for p in self.env.ctx.packages if not p["ok"]]
         self.assertEqual(bad, [], "every default package must load")
         return self.env
@@ -174,7 +177,7 @@ class QaBase(unittest.TestCase):
         art = self.ok(self.c.post("/artifacts", {"path": path}), 201)
         pf = self.ok(self.c.post("/sandbox/preflight", {"backend_id": "mock", "artifact_id": art["id"]}), 201)["preflight"]
         s = self.ok(self.c.post("/sandbox/sessions", {"preflight_id": pf["id"], "duration_s": 60, "network": "off"}), 201)
-        self.assertEqual(s["state"], "blocked")  # code-level containment gate is closed
+        self.assertEqual(s["state"], "blocked")  # the live readiness gate is closed
         return s["id"]
 
 
@@ -183,7 +186,7 @@ class QaBase(unittest.TestCase):
 class InventoryTests(QaBase):
     def test_ok_inventory_every_enabled_approval_action_has_binder(self):
         """Every approval-gated action that is enabled with the default packages has an owner binder; the disabled set
-        is exactly the five release-disabled actions."""
+        is exactly the four release-disabled actions."""
         actions = {a["name"]: a for a in self.ok(self.c.get("/features"))["actions"]}
         self.assertEqual(set(actions), set(DEFAULT_ACTIONS))
         gated = {n for n, a in actions.items() if a["requires_approval"]}
@@ -381,9 +384,6 @@ class AiCloudTests(QaBase):
     def test_ok_ai_missing_approval_on_every_endpoint(self):
         self.required(self.explain())
         self.required(self.c.post(f"/investigations/{self.inv['id']}/chat", {"message": "why?", "provider_id": self.cp["id"]}))
-        lp = self.local()
-        self.required(self.c.post("/analysis/compare-models", {"investigation_id": self.inv["id"],
-                                                               "targets": [{"provider_id": self.cp["id"]}, {"provider_id": lp["id"]}]}))
         self.required(self.c.post(f"/investigations/{self.inv['id']}/replay", {"mode": "ai", "provider_id": self.cp["id"]}))
         self.assertEqual(self.transport.sent, [])
 
@@ -437,20 +437,6 @@ class AiCloudTests(QaBase):
         [t.join(30) for t in ts]
         self.assertEqual(sorted(results), [202] + [403] * (n - 1))
         self.assertEqual(self.ctx.db.scalar("SELECT COUNT(*) FROM jobs WHERE type = 'ai.explain'"), 1)
-
-    def test_finding_ai_cloud_approval_operation_not_bound(self):
-        """Expected: an ai.cloud_transfer approval issued for {operation: "explain"} is valid only for an explain
-        (the approval's params name the operation the user confirmed; bullet "wrong action/endpoint").
-        Actual: the binding omits the operation, so the same approval is accepted by POST /analysis/compare-models
-        with one cloud + one local target (202, approval consumed by an ai.compare job). The cloud payload is
-        identical, so no extra data leaves, but the confirmed operation is not what runs."""
-        lp = self.local()
-        req = self.ai_request(self.inv["id"], self.cp["id"])
-        self.assertEqual(req["params"]["operation"], "explain")
-        a = self.approve(req["action"], req["target"], req["params"])
-        r = self.c.post("/analysis/compare-models", {"investigation_id": self.inv["id"], "approval_id": a["id"],
-                                                     "targets": [{"provider_id": self.cp["id"]}, {"provider_id": lp["id"]}]})
-        self.assertEqual(r.status, 403, f"explain approval accepted by compare-models: {r.status} {r.body[:200]}")
 
     def test_ok_wrong_session_after_restart(self):
         req = self.ai_request(self.inv["id"], self.cp["id"])
@@ -686,7 +672,7 @@ class SandboxTests(QaBase):
         s1, s2 = self.blocked_session(), self.blocked_session()
         r = self.c.post("/approvals", {"action": "sandbox.start", "target": {"session_id": s1}, "confirm": True,
                                        "params": {"duration_s": 60, "timeout_behavior": "stop_session"}})
-        self.assertEqual((r.status, r.json()["error"]["code"]), (503, "feature_unavailable"))
+        self.assertEqual((r.status, r.json()["error"]["code"]), (503, "feature_unavailable"))  # gate closed: nothing to approve
         self.required(self.cleanup(s1))
         a = self.approve("sandbox.cleanup", {"session_id": s1}, {"preserve_events": True})
         self.invalid(self.cleanup(s2, a["id"]))                # session X used on Y

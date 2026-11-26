@@ -1,6 +1,6 @@
 # Agent 9 handoff — history, baseline, timeline and evidence correlation
 
-Branch `agent/09-history`, worktree `C:/Users/user/sentinel-wt/a09`, base `35ac244` (Wave 2 ledger freeze).
+Branch `agent/09-history`, worktree `<worktrees>/a09`, base `35ac244` (Wave 2 ledger freeze).
 Interface doc: `docs/api/history.md`.
 
 ## Scope

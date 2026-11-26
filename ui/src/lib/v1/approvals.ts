@@ -5,11 +5,11 @@
  * - `intel.lookup`: `details.{action,target,params}` of the research endpoint's 403 `approval_required`.
  * - `rules.accept` / `rules.rollback`: `{proposal_id}+{preview_id}` / `{exception_id}+{}` (docs/api/rules.md §2).
  * - `history.*`: the server's `approval_request` (403 details, or `GET /storage` `cleanup`), verbatim.
- * - `sandbox.cleanup` / `sandbox.start`: `{session_id}` + the documented params (docs/api/sandbox.md "Approvals").
+ * - `sandbox.cleanup` / `sandbox.start` / `sandbox.setup`: `{session_id}` / `{backend_id, step}` + the documented params (docs/api/sandbox.md "Approvals").
  * Privileged endpoints are then called with the same parameters plus `approval_id`. The server re-checks
  * everything; these guards make sure the UI never tries otherwise (e.g. on model output or on opening a drawer).
  */
-import type { AiReplayRequest, ChatRequest, CompareRequest, ExplainRequest } from "./api"
+import type { AiReplayRequest, ChatRequest, ExplainRequest } from "./api"
 import { v1, type V1Client } from "./client"
 import { V1Error } from "./errors"
 import {
@@ -21,6 +21,7 @@ import {
   exportResult,
   rollbackResult,
   sandboxSession,
+  sandboxSetupResult,
   type Approval,
   type ApprovalRequest,
   type Estimate,
@@ -108,6 +109,7 @@ export function explainBody(req: ExplainRequest, e: Estimate, approval: Approval
     provider_id: paramStr(p, "provider_id") ?? req.provider_id,
     model: paramStr(p, "model") ?? req.model,
     mode: (paramStr(p, "mode") as ExplainRequest["mode"]) ?? req.mode,
+    reasoning: (paramStr(p, "reasoning") as ExplainRequest["reasoning"]) ?? req.reasoning,
     budget: (p.budget as ExplainRequest["budget"]) ?? req.budget,
     approval_id: a.id,
   }
@@ -116,7 +118,7 @@ export function explainBody(req: ExplainRequest, e: Estimate, approval: Approval
 /** AI replay body (history.md "Replay"): the explain parameters (approved ones for cloud runs) as `{mode:"ai", …, ai_mode}`. */
 export function aiReplayBody(req: ExplainRequest, e: Estimate, approval: Approval | null, now?: number): AiReplayRequest {
   const b = explainBody(req, e, approval, now)
-  return { mode: "ai", provider_id: b.provider_id, model: b.model, ai_mode: b.mode, budget: b.budget, approval_id: b.approval_id }
+  return { mode: "ai", provider_id: b.provider_id, model: b.model, ai_mode: b.mode, reasoning: b.reasoning, budget: b.budget, approval_id: b.approval_id }
 }
 
 export function chatBody(req: ChatRequest, e: Estimate, approval: Approval | null, now?: number): ChatRequest {
@@ -129,21 +131,8 @@ export function chatBody(req: ChatRequest, e: Estimate, approval: Approval | nul
     provider_id: paramStr(p, "provider_id") ?? req.provider_id,
     model: paramStr(p, "model") ?? req.model,
     mode: (paramStr(p, "mode") as ChatRequest["mode"]) ?? req.mode,
+    reasoning: (paramStr(p, "reasoning") as ChatRequest["reasoning"]) ?? req.reasoning,
     budget: (p.budget as ChatRequest["budget"]) ?? req.budget,
-    approval_id: a.id,
-  }
-}
-
-export function compareBody(req: CompareRequest, e: Estimate, approval: Approval | null, now?: number): CompareRequest {
-  if (!needsApproval(e)) return { ...req, approval_id: undefined }
-  const draft = cloudApprovalDraft(e)
-  const a = requireUsable(approval, draft.action, now)
-  const p = draft.params
-  return {
-    investigation_id: req.investigation_id,
-    targets: Array.isArray(p.targets) ? (p.targets as CompareRequest["targets"]) : req.targets,
-    mode: (paramStr(p, "mode") as CompareRequest["mode"]) ?? req.mode,
-    budget: (p.budget as CompareRequest["budget"]) ?? req.budget,
     approval_id: a.id,
   }
 }
@@ -273,4 +262,23 @@ export async function startSandboxSession(sessionId: string, args: { approval: A
   if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Starting a sandbox session needs your explicit confirmation.")
   const a = requireUsable(args.approval, "sandbox.start")
   return (client ?? v1()).post(`/sandbox/sessions/${encodeURIComponent(sessionId)}/start`, { approval_id: a.id }, sandboxSession)
+}
+
+/** `sandbox.setup` (docs/api/sandbox.md "Setup"): one named step of one backend; the preview lists exactly what will change. */
+export const draftSandboxSetup = (step: "start_services" | "prepare_box", backendId = "sandboxie_plus"): ApprovalDraft => ({
+  action: "sandbox.setup",
+  target: { backend_id: backendId, step },
+  params: {},
+})
+
+/** Runs an approved setup step. The server answers 200 even when the step failed (`setup.ok` false with a plain message). */
+export async function runSandboxSetup(
+  step: "start_services" | "prepare_box",
+  args: { approval: Approval | null; confirmation: UserConfirmation | null | undefined; backendId?: string },
+  client?: V1Client,
+) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("A setup step needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "sandbox.setup")
+  const path = step === "start_services" ? "/sandbox/setup/start-services" : "/sandbox/setup/prepare-box"
+  return (client ?? v1()).post(path, { approval_id: a.id, backend_id: args.backendId ?? "sandboxie_plus" }, sandboxSetupResult)
 }

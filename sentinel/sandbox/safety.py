@@ -1,55 +1,73 @@
-"""Execution safety gate for the sandbox package (Agent 7).
+"""Execution readiness gate for the sandbox package.
 
-Release decision (lead): NO sample execution in this release. The gate below is the single place that decides whether
-any backend may start a session. It is deliberately a *code-level constant*: there is no API route, setting, config
-file, environment variable or UI control that can flip it, and nothing in this package writes to it.
+There is no switch that says "this backend is safe". Every time a session is about to start (and whenever the UI asks),
+the gate is computed from live facts: the backend's own readiness steps (installed, engine running, the dedicated box
+exists and its configuration was read back and matches the locked-down settings), the user's acknowledgement that a
+shared-kernel sandbox is not a virtual machine, and the foundation action policy for ``sandbox.start``.
 
-``CONTAINMENT_VERIFIED`` may only become ``True`` in a reviewed code change after the independent verification procedure
-in ``docs/api/sandbox.md`` (section "Independent verification procedure") has been carried out on the target host and
-every release blocker in ``RELEASE_BLOCKERS`` is closed. Even then a backend must also declare
-``containment_verified = True`` and ``supports_execution = True`` on its class; the production backends declare neither.
+Sentinel verifies *configuration*. It does not claim VM-grade isolation, and it never edits a setting to make a check pass.
 """
 
-CONTAINMENT_VERIFIED = False  # RELEASE BLOCKER RB-1. Code constant only; never derived from settings, config or requests.
+NETWORK_POLICY = "off"  # the only network mode: no public internet, no simulated internet
+ACK_SETTING = "sandbox.shared_kernel_ack"
 
-NETWORK_POLICY = "off"  # the only network mode this release supports; no public internet, no simulated internet
-
-EXECUTION_BLOCKER = ("Sample execution is disabled in this release: no sandbox backend's containment has been independently "
-                     "verified (release blocker RB-1). Sentinel only detects sandbox backends and runs read-only preflight checks.")
+SHARED_KERNEL_NOTICE = (
+    "Sandboxie-Plus is not a virtual machine. Sandboxed programs run on this PC's own Windows kernel (a shared kernel), so a "
+    "kernel or driver exploit can escape the sandbox, and malware can detect Sandboxie. Sentinel locks the box down and checks "
+    "its configuration, but that is not VM-grade isolation.")
 
 SIMULATED_INTERNET_REASON = ("Simulated internet is reserved for a future dedicated, isolated VM and is not implemented. "
                              "Network policy is always 'off'; there is no public internet mode.")
 
-RELEASE_BLOCKERS = [
-    {"id": "RB-1", "title": "Containment not independently verified",
-     "detail": "sentinel.sandbox.safety.CONTAINMENT_VERIFIED is False. No backend has passed the independent verification "
-               "procedure on this host."},
-    {"id": "RB-2", "title": "No launch implementation for production backends",
-     "detail": "Sandboxie-Plus box provisioning and Windows Sandbox .wsb generation/launch are not implemented. Both would "
-               "change host configuration and must be designed and reviewed separately."},
-    {"id": "RB-3", "title": "No telemetry collector for production backends",
-     "detail": "There is no ETW, driver or in-guest collector. Without one every behavioral category would be missing, so a "
-               "session could not produce meaningful evidence."},
-    {"id": "RB-4", "title": "Network denial not verified",
-     "detail": "Sentinel cannot prove that a sandboxed sample has no network path (Sandboxie shares the host network stack; "
-               "Windows Sandbox networking is on unless a .wsb disables it)."},
-    {"id": "RB-5", "title": "Host data exposure not verified",
-     "detail": "Sandboxie boxes read most of the host file system by default; Windows Sandbox mapped folders expose host "
-               "paths. No-access-to-credentials/documents is unverified."},
-    {"id": "RB-6", "title": "Action policy keeps sandbox.start disabled",
-     "detail": "The foundation action policy ships sandbox.start disabled. It must stay disabled until RB-1..RB-5 are closed."},
+# What the live gate cannot promise, in plain language (shown next to the setup checklist and in docs).
+LIMITATIONS = [
+    SHARED_KERNEL_NOTICE,
+    "Sentinel reads the box configuration back from Sandboxie and refuses to run if it differs from the locked-down "
+    "settings. It cannot prove that Sandboxie enforces those settings without bugs.",
+    "Network access is blocked by Sandboxie (device and rule blocks). Blocked attempts are not observable, so a sample that "
+    "needs the network will look quiet.",
+    "Only folders that hold personal data and credentials are closed to the box. Everything else on this PC stays readable "
+    "(Sandboxie's stricter privacy mode needs a supporter certificate).",
+    "Telemetry is limited to programs started and files created, changed or deleted in the box. Registry changes, network "
+    "attempts and loaded modules are not observed. Quiet is not clean.",
 ]
 
 
-def execution_block_reason(backend):
-    """Return why ``backend`` may not execute a sample, or ``None`` if every code-level gate is open.
+def step(sid, title, status, detail, fix=None):
+    """One readiness step. ``fix`` is a machine-readable hint the UI turns into a button:
+    ``{"action": "start_services"|"prepare_box"|"accept_limits"|"install_sandboxie"|"run_as_admin", "label": str,
+    "needs_admin": bool}``."""
+    assert status in ("pass", "fail", "unknown")
+    return {"id": sid, "title": title, "status": status, "detail": detail, "fix": fix}
 
-    Reads class attributes (not instance attributes) so a runtime object cannot talk its way past the gate."""
-    if CONTAINMENT_VERIFIED is not True:
-        return EXECUTION_BLOCKER
+
+def fix(action, label, needs_admin=False):
+    return {"action": action, "label": label, "needs_admin": needs_admin}
+
+
+def readiness_steps(backend, *, acknowledged):
+    """Live readiness steps of ``backend`` (class attributes decide support; instance attributes cannot open the gate)."""
     cls = type(backend)
-    if getattr(cls, "containment_verified", False) is not True:
-        return f"Containment of backend '{getattr(backend, 'id', '?')}' has not been independently verified."
     if getattr(cls, "supports_execution", False) is not True:
-        return f"Backend '{getattr(backend, 'id', '?')}' has no execution implementation in this release."
+        return [step("supported", "Running files is supported", "fail",
+                     f"Running files in {getattr(backend, 'name', 'this backend')} is not supported yet; it can only be detected.")]
+    steps = list(backend.readiness())
+    if getattr(cls, "isolation_model", "") == "shared_kernel":
+        steps.append(step("limits_accepted", "You accept the limits", "pass" if acknowledged else "fail",
+                          "You accepted that Sandboxie shares this PC's kernel and is not a virtual machine." if acknowledged else
+                          "Confirm that you understand Sandboxie shares this PC's kernel and is not a virtual machine.",
+                          None if acknowledged else fix("accept_limits", "I understand")))
+    return steps
+
+
+def first_blocker(steps):
+    for s in steps:
+        if s["status"] != "pass":
+            return s
     return None
+
+
+def execution_block_reason(backend, *, acknowledged=False, steps=None):
+    """Why ``backend`` may not run a sample right now (plain language), or ``None`` when every readiness step passes."""
+    blocker = first_blocker(readiness_steps(backend, acknowledged=acknowledged) if steps is None else steps)
+    return blocker["detail"] if blocker else None

@@ -1,6 +1,6 @@
 # Agent 8 handoff — React/shadcn investigation UI (pass 1 + 1b + 2)
 
-Branch `agent/08-frontend`, worktree `C:/Users/user/sentinel-wt/a08`. Pass 1 was based on `53b9587`. Pass 1b
+Branch `agent/08-frontend`, worktree `<worktrees>/a08`. Pass 1 was based on `53b9587`. Pass 1b
 merged `main` (AI, intel, rules, then static) and reconciled the UI with the real backends. Pass 2 (on top of the
 merged deep, sandbox and history backends) adds their screens.
 Published interface: `docs/api/frontend.md`. §2 lists every screen with its calls; §3 the endpoint map; §5 the

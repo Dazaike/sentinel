@@ -14,7 +14,7 @@ synthetic fixture data (hash of a harmless fixture string, `93.184.216.34`, `*.e
 | `urlhaus` | remote | domain, ip, url | `POST https://urlhaus-api.abuse.ch/v1/host/` form `host=<host>`; `POST .../v1/url/` form `url=<url>` (full-URL mode only) | `Auth-Key` | `intel.provider.urlhaus` |
 | `abuseipdb` | remote | ip | `GET https://api.abuseipdb.com/api/v2/check?ipAddress=<ip>&maxAgeInDays=90` | `Key` | `intel.provider.abuseipdb` |
 | `autoruns_vt` | local (no network) | sha256 | reads `LegacyBridge.module_raw("autoruns")` (`SHA-256` + `VT detection` columns of the last autorunsc `-vt` scan) | – | – |
-| `general_search` | none | text | nothing: always reported `unsupported` (no search provider is implemented) | – | – |
+| `general_search` | remote | text, sha256 | `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent` JSON body with a fixed instruction, the query and the `google_search` grounding tool | `x-goog-api-key` | `intel.provider.general_search` |
 
 Guarantees (each covered by `tests/intel`):
 
@@ -42,7 +42,7 @@ Request shape: `{"type": "sha256"|"domain"|"ip"|"url"|"text", "value": str, "mod
 | `domain` | IDNA (punycode), lower-case, trailing dot removed, ≥2 labels, `[a-z0-9-]` labels ≤63, ≤253 total | `invalid_domain`; special-use/private TLDs (`localhost local localdomain internal intranet lan home corp private arpa test invalid example onion alt`) → `non_public_domain` |
 | `ip` | canonical (compressed) form | `invalid_ip` (incl. zone ids, leading zeros, integer forms); any non-global address (private, loopback, link-local, CGNAT, documentation, reserved, mapped/embedded private) → `non_public_ip` |
 | `url` | `http(s)` only; userinfo and fragment stripped; host validated as domain/ip above. **`mode:"host"` (default)** sends only the host and the item's indicator becomes `{"type":"domain"\|"ip","value":host,"derived_from":"url"}`. `mode:"full_url"` sends `scheme://host[:port]/path[?query]` exactly as shown in the approval preview, where `path` has every `;params` path parameter removed (`/a;jsessionid=X/b` → `/a/b`) and `query` keeps only allow-listed parameters (`id file filename name page type format ext v ver version lang dl download`, case-insensitive) whose value is 1–40 chars of `[A-Za-z0-9._-]`; every other parameter is dropped (host + path only by default) | `invalid_url` (whitespace/control/backslash/quotes, bad port, no host, >2048 chars, other schemes), `sensitive_url` (any query parameter whose decoded name, split into tokens on punctuation, camelCase and digit boundaries, has a token equal to a secret word — `auth token secret pass passwd password pwd key sig signature session sess sessid sid code cred credential jwt bearer cookie otp nonce ticket hmac saml oauth sso csrf access login user username mail email phone account private` and close variants — or containing a secret root `token secret passw pwd sessid sessionid apikey accesskey privatekey signature credential jwt bearer cookie csrf xsrf oauth saml`; so `access_token`, `X-Amz-Signature`, `sessionToken`, `PHPSESSID` are refused while `keyword`, `side`, `codec`, `design` are just dropped; or a full URL the redactor would alter: emails, profile paths, user/computer names, private IPs — use host mode) |
-| `text` | whitespace collapsed, 1–200 printable chars | `invalid_text`. Never sent anywhere; reported `unsupported` |
+| `text` | whitespace collapsed, 1–200 printable chars | `invalid_text`; a path (`C:\`, UNC, `%VAR%`, `\Users\`) or text the redactor would alter (user/computer names, credentials, emails, private addresses) → `sensitive_text`. Sent only to `general_search` |
 
 Indicators are deduplicated after normalization (e.g. upper/lower-case hashes are one indicator). Limits: 1–25 indicators,
 1–10 providers, ≤60 remote lookups per research.
@@ -62,13 +62,13 @@ Indicators are deduplicated after normalization (e.g. upper/lower-case hashes ar
 ```
 
 `configured` = enabled ∧ has_credential ∧ credential store available (local provider: enabled). `ttl_s` is the shortest TTL that
-applies to the provider (ledger field); `ttl_by_type` gives each. `general_search` is listed with `available:false`.
+applies to the provider (ledger field); `ttl_by_type` gives each. `general_search` (Web search, Gemini) is a normal remote provider: disabled until enabled with a Google AI Studio key.
 
 ### `POST /intelligence/providers/:id/config`
 Body `{"enabled"?: bool, "api_key"?: str (8–512 printable ASCII, no spaces/CR/LF), "clear_api_key"?: bool}` (max 8 KiB).
 Returns the Provider object (never the key). `api_key` → `ctx.credentials.set("intel.provider.<id>", key)`; without DPAPI
 → 503 `feature_unavailable`. `enabled` writes setting `intel.providers.<id>.enabled` (bumps the settings revision, which
-invalidates outstanding approvals). Local provider rejects `api_key` (422); `general_search` → 503; unknown id → 404.
+invalidates outstanding approvals). Local provider rejects `api_key` (422); unknown id → 404.
 
 ### `POST /approvals` with action `intel.lookup` (foundation route, intel binder)
 
@@ -114,7 +114,7 @@ Order of checks: schema → indicator normalization (422) → investigation exis
 `network.outbound_enabled` must be true (503 `feature_unavailable`, approval left unconsumed, zero network calls), then
 `approval_id` required (403 `approval_required` with `details.preview`, `details.target`, `details.params`) and consumed with
 the same `target`/`params` (403 `approval_invalid`, `details.reason` `changed|stale|wrong_scope|consumed|expired|…`).
-Research with only local/unsupported/unconfigured lookups needs no approval and no outbound.
+Research with only local/unconfigured lookups needs no approval and no outbound.
 
 `202 {"job": Job, "estimate": {"max_requests": 3, "local_lookups": 1, "seconds": null, "cost": null, "price_known": false, "note": "…"},
 "research_id": "rsr_01a2…"}`. Job type `intel.research` (light pool, 900 s timeout), `result_refs: [{"kind": "research", "id"}]`.
@@ -157,7 +157,7 @@ Job ends `partial` when any lookup failed or was rate-limited, `blocked` if the 
 Research `status`: `queued | running | completed | partial | cancelled | failed | blocked | interrupted` (job state is merged
 in if the job ended without updating the record, e.g. after a restart).
 
-Item `status` (ledger values plus `unsupported`):
+Item `status` (ledger values):
 
 | status | meaning | request made? |
 |---|---|---|
@@ -166,7 +166,6 @@ Item `status` (ledger values plus `unsupported`):
 | `rate_limited` | HTTP 429 / quota; `retry_after_s` from `Retry-After` (seconds or HTTP date) or `X-RateLimit-Reset`; later lookups to that provider in the same research are not attempted | first one only |
 | `unconfigured` | provider disabled, no key, credential store unavailable, or (local) no autoruns scan | no |
 | `error` | `error.code`: `outbound_blocked` (+`reason`), `payload_too_large`, `upstream_timeout`, `upstream_error`, `feature_unavailable` (outbound switched off mid-run), `provider_auth_failed` (401/403 or abuse.ch auth status), `provider_rejected_indicator`, `provider_error`, `bad_response`, `response_mismatch` (provider answered about a different object), `upstream_status`, `budget_exceeded` | maybe |
-| `unsupported` | `text` research query: no search provider exists; nothing searched, no source | no |
 
 When a `force_refresh` request fails and a cache entry exists, the item keeps the failure `status`/`error` but carries the
 cached `summary`/`source_ids` with `cache_fallback: true` and the cache's `stale` flag. `assessment` ∈ `flagged | not_flagged |
@@ -227,8 +226,8 @@ One row per non-text indicator per research: `kind "intel.reputation"`, `source 
  "contradictions": [...]}
 ```
 
-Failed/unconfigured results are included so consumers see that a lookup did not happen (unknown ≠ clean). `intel.research`
-(general research) is reserved: no evidence is written for unsupported text queries.
+Failed/unconfigured results are included so consumers see that a lookup did not happen (unknown ≠ clean). Web-search (`text`) results are written as evidence like any other: the answer is a model summary of web pages
+(`assessment:"unknown"`, one source without URL; cited site names in `summary.cited_sites`).
 
 ## 5. Python interface (`ctx.services["intel"]`, `sentinel.intel.service.IntelService`)
 
@@ -251,11 +250,11 @@ Network lookups are only reachable through `POST /analysis/research` (approval +
 | `intel.providers.autoruns_vt.enabled` | `true` | local, no network |
 | `intel.cache.ttl_file_s` | 86400 | sha256 |
 | `intel.cache.ttl_network_s` | 21600 | domain, ip, url |
-| `intel.cache.ttl_general_s` | 604800 | text (no provider yet) |
+| `intel.cache.ttl_general_s` | 604800 | text |
 | `network.outbound_enabled` (foundation) | `false` | must be true for any remote lookup |
 
 TTL settings accept 60 s – 90 days. Feature flags (`GET /features`): `intel.lookup` (enabled when outbound is on and a remote
-provider is configured), `intel.provider.<id>`, `intel.general_search` (always unavailable), `intel.binary_upload` (always
+provider is configured), `intel.provider.<id>`, `intel.binary_upload` (always
 unavailable).
 
 ## 7. Required configuration (user steps)
@@ -278,7 +277,7 @@ unavailable).
   address (often shared, NATed, VPN or CDN infrastructure), not compromise of this machine; `maxAgeInDays=90` is fixed.
 - **autoruns_vt**: reflects the ratio autorunsc received when the user last ran the Autoruns module; Microsoft-signed entries
   are hidden by `-m`, so absence means little. It is marked `stale` once older than the file TTL.
-- **General research / vendor search**: not implemented; reported `unsupported`. No results are ever fabricated.
+- **general_search (Gemini)**: request/response mapping follows Google's public Gemini API documentation and was not verified live. The answer is model-written; it may be wrong, and without `groundingMetadata` it is flagged `grounded:false`. Provider links are dropped (they are redirect URLs).
 
 ## 9. Unverified assumptions (could not be checked live; no real network access from this environment)
 

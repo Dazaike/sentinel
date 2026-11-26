@@ -10,14 +10,15 @@ import sentinel.intel as intel
 from tests.support import AppEnv, FakeLegacyBridge, FakeResolver, FakeTransport, ManualClock
 
 PUBLIC = "93.184.216.34"
-HOSTS = {"www.virustotal.com", "mb-api.abuse.ch", "urlhaus-api.abuse.ch", "api.abuseipdb.com"}
+HOSTS = {"www.virustotal.com", "mb-api.abuse.ch", "urlhaus-api.abuse.ch", "api.abuseipdb.com", "generativelanguage.googleapis.com"}
 SHA = hashlib.sha256(b"harmless sentinel intel fixture").hexdigest()
 SHA2 = hashlib.sha256(b"second harmless fixture").hexdigest()
 KEYS = {"virustotal": "VTKEY-fixture-0123456789abcdef", "malwarebazaar": "MBKEY-fixture-0123456789abcdef",
-        "urlhaus": "UHKEY-fixture-0123456789abcdef", "abuseipdb": "AIKEY-fixture-0123456789abcdef"}
-AUTH_HEADER = {"virustotal": "x-apikey", "malwarebazaar": "Auth-Key", "urlhaus": "Auth-Key", "abuseipdb": "Key"}
+        "urlhaus": "UHKEY-fixture-0123456789abcdef", "abuseipdb": "AIKEY-fixture-0123456789abcdef", "general_search": "GMKEY-fixture-0123456789abcdef"}
+AUTH_HEADER = {"virustotal": "x-apikey", "malwarebazaar": "Auth-Key", "urlhaus": "Auth-Key", "abuseipdb": "Key",
+               "general_search": "x-goog-api-key"}
 HOST_OF = {"virustotal": "www.virustotal.com", "malwarebazaar": "mb-api.abuse.ch", "urlhaus": "urlhaus-api.abuse.ch",
-           "abuseipdb": "api.abuseipdb.com"}
+           "abuseipdb": "api.abuseipdb.com", "general_search": "generativelanguage.googleapis.com"}
 
 
 class FakeProtector:
@@ -48,6 +49,12 @@ def vt_ip(ip=PUBLIC, malicious=0):
     return js({"data": {"id": ip, "type": "ip_address", "attributes": {
         "last_analysis_stats": {"malicious": malicious, "suspicious": 0, "undetected": 30, "harmless": 60},
         "last_analysis_date": 1767225600, "as_owner": "Fixture Networks", "asn": 64500, "country": "US", "reputation": 0}}})
+
+
+def gemini(text="Serein is a Minecraft server manager by the Serein project.", sites=("github.com", "serein.cc")):
+    return js({"candidates": [{"content": {"role": "model", "parts": [{"text": text}]},
+                               "groundingMetadata": {"webSearchQueries": ["serein.exe"],
+                                                     "groundingChunks": [{"web": {"uri": "https://vertexaisearch.example/r/1", "title": s}} for s in sites]}}]})
 
 
 def vt_not_found():

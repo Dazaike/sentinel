@@ -1,6 +1,6 @@
 # Sentinel v1 AI package (`sentinel.ai`, Agent 2)
 
-AI explain, evidence-scoped chat and Compare Models over an investigation's evidence. The AI is a second opinion:
+AI explain, evidence-scoped chat and selectable reasoning levels over an investigation's evidence. The AI is a second opinion:
 it reads evidence, writes analyses and `ai.interpretation` evidence, and never changes rules, rule severity,
 investigations, approvals or the host. Python 3.10 stdlib only. All routes are under `/api/v1` and follow the
 foundation conventions (auth headers, error envelope, pagination, `202 {"job", "estimate"}` for long work).
@@ -13,7 +13,7 @@ Examples below come from the test fixtures (`tests/ai/helpers.py`); IDs are shor
 | Provider kind | `openai_compatible` only (`POST {endpoint}/chat/completions`, `GET {endpoint}/models`). |
 | Locality | **Derived** from the endpoint, never sent by the client. Loopback host (`localhost`, `127.0.0.0/8`, `::1`) -> `local`; any other host -> `cloud`. Cloud must be HTTPS; literal private/LAN/reserved IPs are refused (422 `non_public_address`); an endpoint on Sentinel's own port is refused (`own_port`). |
 | Local requests | `ctx.outbound` with `policy="configured_local"` (endpoint registered via `allow_local_endpoint` while the provider is enabled). Not gated by `network.outbound_enabled`. Nothing is redacted (data stays on the machine). |
-| Cloud requests | `policy="public"`: need `network.outbound_enabled=true` (else 503 `feature_unavailable`), a stored API key, and a consumed `ai.cloud_transfer` approval bound to the operation, every target, the exact redacted payload digest + provider/model/endpoint + budget. Everything sent is passed through `ctx.redactor`. |
+| Cloud requests | `policy="public"`: need `network.outbound_enabled=true` (else 503 `feature_unavailable`), a stored API key, and a consumed `ai.cloud_transfer` approval bound to the operation, the provider/model, the reasoning level, the exact redacted payload digest + provider/model/endpoint + budget. Everything sent is passed through `ctx.redactor`. |
 | Fallback | None, ever. The chosen provider is the only one called; a failure ends the job. Requests use `max_redirects=0`. |
 | API keys | Only via `POST /providers` `api_key` -> `ctx.credentials` (`ai.provider.<id>`). Never returned, logged or audited; responses expose `has_credential`. Keys must be printable ASCII without spaces (`0x21`–`0x7E`), 1–1024 chars; CR/LF/control/non-ASCII -> 422 (the key goes into an HTTP header). A previously stored key that breaks this rule is refused at request time (`feature_unavailable`, key never echoed). Changing the endpoint origin (scheme/host/port) deletes the stored key. Without DPAPI, sending `api_key` -> 503 `feature_unavailable`. |
 | Binary/code | Never sent. `deep.*` evidence is excluded from every context; keys such as `code`, `decompiled`, `pseudocode`, `disassembly`, `raw`, `bytes`, `base64`, `hexdump`, `dump` are stripped from attached evidence. `ai.binary_transfer` stays disabled (no transfer path exists). |
@@ -57,12 +57,12 @@ surrogate, private-use and unassigned characters removed (same rule as output va
 transfer preview see spoof-free text.
 Instructions say evidence text is data, not instructions; ask for cited evidence IDs; forbid confirmed-malicious
 claims and tool use; never ask for chain-of-thought. Temperature 0; `response_format: {"type":"json_object"}` unless
-the provider has `json_mode:false`.
+the provider has `json_mode:false`. Reasoning (section 4) is a request parameter only: the JSON answer itself still contains no chain-of-thought and the reasoning text is never fed back into a prompt.
 
 Digests: `evidence_digest = sha256([[id, digest], …])` of the included rows. `context_digest = digest(evidence pairs,
 prompt version, context version, output schema version, mode, redacted)`. `config_digest = digest(kind, endpoint,
-json_mode, temperature, max_output_tokens, mode output cap)`. **Cache key** = `digest(context_digest, provider_id,
-model, prompt_version, output_schema_version, config_digest, operation)`. Evidence rows carry runtime identity
+json_mode, temperature, max_output_tokens, mode output cap incl. the reasoning allowance)`. **Cache key** = `digest(context_digest, provider_id,
+model, prompt_version, output_schema_version, config_digest, operation, reasoning)`. Evidence rows carry runtime identity
 (PID + creation time, snapshot time), so a new runtime observation of the same file never reuses a cached result.
 Only `completed` explain results are cached; a hit creates a new analysis with `cached:true`, zero usage, and
 sends nothing (no approval needed).
@@ -99,6 +99,32 @@ reduced by the budget. Budget `{max_cost?, max_tokens?}` covers **all attempts**
 `max_cost` is set but the price is unknown); the retry only happens if it fits the remaining budget. Cost =
 `in*input_per_mtok/1e6 + out*output_per_mtok/1e6`; unknown price -> `cost: null`, `price_known: false` (never 0).
 `seconds` = median of the last 20 successful calls for that provider+model, else `null`.
+
+### Reasoning levels
+
+`reasoning` (`off` default | `low` | `medium` | `high` | `xhigh` | `max`; UI: Off, Low, Medium, High, Extra high, Max) is accepted by
+estimate, explain, chat and AI replay. `off` sends nothing extra. Any other level is sent as the OpenAI-compatible
+`reasoning_effort` request parameter (`low`->`low`, `medium`->`medium`, `high`->`high`, `xhigh`->`xhigh`, `max`->`xhigh`,
+the highest value of that vocabulary; `max` differs only by its allowance).
+
+Reasoning is billed and counted as output tokens, so every level adds a documented allowance to the per-attempt output
+cap: `low` 1024, `medium` 4096, `high` 8192, `xhigh` 16384, `max` 32768 tokens (quick mode and chat; deep mode already
+uses the provider limit). The result is still capped by the provider's `max_output_tokens` and by the budget
+(`output_cap`), so a low provider limit leaves little room for thinking; the estimate says so in `limitations`.
+Estimates carry `reasoning: {level, effort, allowance_tokens}`.
+
+If a provider answers HTTP 400 and the error body names `reasoning`, the call is repeated **once** without the
+parameter (the rejected call is recorded in usage as status `reasoning_rejected`) and the analysis records
+`reasoning.applied:false, reason:"provider_rejected_parameter"` plus a limitation. Other 400s are not retried.
+
+Returned reasoning text (`message.reasoning_content`, else `message.reasoning`) and `completion_tokens_details.reasoning_tokens`
+are stored with the analysis: control/format/bidi characters stripped (same rule as output validation), capped at 20,000
+characters (`text_truncated`). It is **untrusted model output**: it is never fed back into later prompts, never used for
+validation or approvals, and not redacted (it is inbound). The approval binding includes the level (see below).
+
+Stored as `analysis.reasoning` (and on assistant chat messages):
+`{requested, applied, effort, reason, text, text_truncated, tokens}`; `applied` is true when `reasoning_effort` was
+actually sent. Rows created before reasoning levels existed read as `requested:"off"`, `text:null`.
 
 ## 5. Routes
 
@@ -149,7 +175,7 @@ tokens, so no approval is needed.
 
 ### Estimate
 
-`POST /analysis/estimate {investigation_id, provider_id?, model?, mode?: "quick"|"deep", operation?: "explain"|"chat"|"compare", message? (chat), targets? (compare), budget?}`
+`POST /analysis/estimate {investigation_id, provider_id, model?, mode?: "quick"|"deep", reasoning?, operation?: "explain"|"chat", message? (chat), budget?}`
 
 ```json
 {"estimate": {"operation": "explain", "mode": "quick", "provider_id": "aip_…", "model": "cloud-model", "locality": "cloud",
@@ -160,13 +186,13 @@ tokens, so no approval is needed.
   "budget": {"max_cost": 0.05, "max_tokens": null, "ok": true, "reason": null},
   "requires_approval": true, "approval_action": "ai.cloud_transfer",
   "approval_request": {"action": "ai.cloud_transfer", "target": {"investigation_id": "inv_…"},
-                       "params": {"operation": "explain", "provider_id": "aip_…", "model": "cloud-model", "mode": "quick",
+                       "params": {"operation": "explain", "provider_id": "aip_…", "model": "cloud-model", "mode": "quick", "reasoning": "off",
                                   "budget": {"max_cost": 0.05, "max_tokens": null}}, "confirm": true},
   "cache": {"hit": false, "analysis_id": null},
   "context_digest": "5150e2…", "evidence_digest": "96992c…",
   "unavailable_fields": ["sha256", "publisher", "file_version", "parent_process_identity", "network_links", "vt_result",
                          "install_date_estimate", "persistence_findings", "memory_findings"],
-  "available": true, "unavailable_reason": null,
+  "available": true, "unavailable_reason": null, "reasoning": {"level": "off", "effort": null, "allowance_tokens": 0},
   "transfer_preview": {"payload_digest": "84ffee…", "redacted": true,
     "fields_sent": ["$.context_version", "$.subject.path[0].value", "…"], "fields_sent_truncated": false,
     "fields_redacted": ["$.evidence[0].data.command_line", "$.evidence[0].data.path", "$.subject.command_line[0].value", "$.subject.path[0].value"],
@@ -176,8 +202,6 @@ tokens, so no approval is needed.
   "limitations": ["Token counts are estimates (…); actual usage comes from the provider."]}}
 ```
 
-Compare estimates return `{"estimate": {"operation": "compare", "targets": [<estimate>…], "input_tokens", "output_tokens",
-"cost", "price_known", "locality": "local"|"cloud"|"mixed", "requires_approval", "approval_request", "transfer_preview", …}}`.
 For local providers `requires_approval:false`, `approval_request:null`, `transfer_preview.redacted:false`.
 Budget problems are reported in `budget.ok/reason` (the estimate itself still returns 200).
 
@@ -185,24 +209,23 @@ Budget problems are reported in `budget.ok/reason` (the estimate itself still re
 
 1. `POST /analysis/estimate` -> show `transfer_preview` (exact redacted text, `fields_redacted`), cost/tokens and
    `budget`. 2. On explicit user confirmation: `POST /approvals` with `estimate.approval_request` verbatim -> `{approval}`.
-3. `POST /analysis/explain` with the same provider/model/mode/budget plus `approval_id` (within 5 minutes).
-Any change (new evidence, other model, other budget, other mode, provider endpoint/limit change, settings change)
+3. `POST /analysis/explain` with the same provider/model/mode/reasoning/budget plus `approval_id` (within 5 minutes).
+Any change (new evidence, other model, other budget, other mode, other reasoning level, provider endpoint/limit change, settings change)
 -> 403 `approval_invalid` (`details.reason`: `changed`, `binding_mismatch`, `stale`, …); the approval stays unused.
 Without `approval_id` -> 403 `approval_required` with `details.approval_request`. Approvals are single use and valid
-only for the operation they were issued for: an `explain` approval is refused by compare-models and chat, a compare
-approval by explain or by a compare with a different target list (`changed`).
+only for the operation they were issued for: an `explain` approval is refused by chat (and vice versa).
 
-Binding (`ai.cloud_transfer` binder): `target_digest` = `digest({operation, targets: sorted [[provider_id, model]] of
-every target (compare: local ones too), payloads: sorted [[destination, redacted payload digest]] of the cloud
-targets})`, `scope` = `investigation:<id>`, `destination` = `<provider_id>|<model>|<endpoint>` (comma-joined for
-compare), `budget` = `{max_cost, max_tokens, max_attempts: 2, output_caps: {destination: cap}}`; the preview also
-carries `operation` and `all_targets`. Approval params schema: `{operation, provider_id?, model?, mode?, message?,
-targets?, budget?}`. The binder refuses local-only requests (409 `conflict`). The job re-derives the operation,
-targets and payload and checks the consumed approval's binding before sending; one approval backs at most one job.
+Binding (`ai.cloud_transfer` binder): `target_digest` = `digest({operation, targets: sorted [[provider_id, model]],
+payloads: sorted [[destination, redacted payload digest, reasoning]]})`, `scope` = `investigation:<id>`,
+`destination` = `<provider_id>|<model>|<endpoint>`, `budget` = `{max_cost, max_tokens, max_attempts: 2,
+output_caps: {destination: cap}}`; the preview also carries `operation`, `reasoning` and `all_targets`. Approval params
+schema: `{operation: "explain"|"chat", provider_id?, model?, mode?, reasoning?, message?, budget?}`. The binder refuses
+local-only requests (409 `conflict`). The job re-derives the operation, target and payload and checks the consumed
+approval's binding before sending; one approval backs at most one job.
 
 ### Explain
 
-`POST /analysis/explain {investigation_id, provider_id, model?, mode?, approval_id?, budget?: {max_cost?, max_tokens?}}`
+`POST /analysis/explain {investigation_id, provider_id, model?, mode?, reasoning?, approval_id?, budget?: {max_cost?, max_tokens?}}`
 -> 202 `{"job": Job, "estimate": <estimate>}`; job type `ai.explain`, `result_refs: [{"kind": "analysis", "id"}]`,
 `result: {analysis_id, cached, status}`. Errors before queuing: 404, 422, 402 `budget_exceeded`, 403
 `approval_required`/`approval_invalid`, 503 `feature_unavailable` (disabled provider, cloud without outbound/key).
@@ -215,7 +238,7 @@ provider_rate_limited|provider_error|bad_response`), each with `details.analysis
 
 ### Analysis
 
-`GET /analysis/:id` (AI analyses only; other kinds 404) and `GET /analysis?investigation_id=&kind=ai.explain|ai.chat|ai.compare`:
+`GET /analysis/:id` (AI analyses only; other kinds 404) and `GET /analysis?investigation_id=&kind=ai.explain|ai.chat|ai.compare` (`ai.compare` = legacy rows from the removed Compare Models; still listed, never created):
 
 ```json
 {"schema_version": 1, "id": "an_…", "investigation_id": "inv_…", "kind": "ai.explain", "status": "completed",
@@ -232,6 +255,7 @@ provider_rate_limited|provider_error|bad_response`), each with `details.analysis
  "validation": {"ignored_keys": [], "defaulted": [], "rejected": [], "proposal": null},
  "transfer": {"locality": "cloud", "redacted": true, "payload_digest": "84ffee…", "fields_sent_count": 66,
               "fields_redacted": ["$.subject.command_line[0].value", "…"], "approval_id": "apv_…", "sent": true},
+ "reasoning": {"requested": "high", "applied": true, "effort": "high", "reason": null, "text": "…untrusted model reasoning…", "text_truncated": false, "tokens": 321},
  "limitations": [], "provenance": {"source": "sentinel.ai", "tool": "sentinel.ai/openai_compatible", "tool_version": "sentinel-ai-prompt/1",
                                    "collected_at": "…Z", "provider_id": "aip_…", "model": "cloud-model", "locality": "cloud"},
  "job_id": "job_…", "created_at": "…Z"}
@@ -242,15 +266,15 @@ provider_rate_limited|provider_error|bad_response`), each with `details.analysis
 failures add `http_status`). A partial analysis lists removed items in `validation.rejected`
 (`{"path": "$.claims[2]", "reason": "unknown_evidence_ref", "refs": ["ev_made_up"]}`) and a proposal problem in
 `validation.proposal: {"present": true, "ok": false, "errors": [{"path": "$.match.sha256", "code": "sha256_not_in_context"}], "note": "…"}`.
-`ai.chat` results are `{answer, evidence_refs, unknowns}`; `ai.compare` results are the compare summary below.
+`ai.chat` results are `{answer, evidence_refs, unknowns}`; legacy `ai.compare` results keep their old summary shape and are not interpreted by the UI.
 
-Every explain/compare analysis (completed or partial, not cache copies) also adds investigation evidence:
+Every explain analysis (completed or partial, not cache copies) also adds investigation evidence:
 `kind: "ai.interpretation"`, `trust_class: "model_interpretation"`, `data: {analysis_id, status, verdict, confidence,
 summary, provider_id, model, locality, evidence_digest, evidence_refs}`. Rule severity is never touched.
 
 ### Chat
 
-`POST /investigations/:id/chat {message (1–4000), provider_id, model?, mode?, approval_id?, budget?}` ->
+`POST /investigations/:id/chat {message (1–4000), provider_id, model?, mode?, reasoning?, approval_id?, budget?}` ->
 `202 {"job", "estimate", "message_id"}` (job `ai.chat`). Cloud chat approvals bind the exact message and history:
 estimate with `operation:"chat", message` and use its `approval_request`. History = the last 6 answered turns.
 
@@ -263,32 +287,12 @@ estimate with `operation:"chat", message` and use its `approval_request`. Histor
    "created_at": "…Z", "updated_at": "…Z", "content": "Is it signed?"},
   {"schema_version": 1, "id": "aimsg_…", "role": "assistant", "status": "answered", "in_reply_to": "aimsg_…", "analysis_id": "an_…",
    "answer": {"answer": "It is not signed.", "evidence_refs": ["ev_…"], "unknowns": ["file hash"]},
-   "limitations": ["Model interpretation: a second opinion only. …"], "…": "…"}],
+   "limitations": ["Model interpretation: a second opinion only. …"],
+   "reasoning": {"requested": "off", "applied": false, "effort": null, "reason": null, "text": null, "text_truncated": false, "tokens": null}, "…": "…"}],
  "page": {"limit": 50, "offset": 0, "total": 2}}
 ```
 
 User message `status`: `pending` -> `answered` | `failed` (`error: {code, message}`). Render all text as plain text.
-
-### Compare Models
-
-`POST /analysis/compare-models {investigation_id, targets: [{provider_id, model?}] (2–4, unique), mode?, approval_id?, budget?}`
--> 202 job `ai.compare` (`estimate: {"targets": [<estimate>…]}`). Any cloud target needs one approval covering all
-cloud targets (use the compare estimate's `approval_request`). Each target is an independent `ai.explain` analysis
-(cache applies); results are never averaged. Job result (also stored as an `ai.compare` analysis):
-
-```json
-{"comparison_id": "an_…", "analyses": ["an_A", "an_B"], "agreement": false,
- "disagreements": [{"field": "verdict", "values": [
-     {"analysis_id": "an_A", "provider_id": "aip_…", "model": "llama3.1:8b", "value": "suspicious"},
-     {"analysis_id": "an_B", "provider_id": "aip_…", "model": "qwen2.5:7b", "value": "likely_legitimate"}]},
-   {"field": "confidence", "values": ["…"]}],
- "failed": [], "targets": [{"provider_id": "aip_…", "model": "llama3.1:8b", "locality": "local"}, "…"],
- "note": "Each model analysed the same evidence independently; results are shown side by side and never averaged."}
-```
-
-`agreement` is true only if ≥2 analyses succeeded and all verdicts match. Disagreement fields: `verdict`, `confidence`,
-`recommendation_kinds`. A failed target is listed in `failed` (`{provider_id, model, code, reason, analysis_id}`) and
-the job ends `partial`.
 
 ### Usage
 
@@ -313,20 +317,20 @@ known price; `cost_complete:false` whenever any call's price is unknown.
   `delete`, `sync_local_endpoints`), `adapter` (`OpenAICompatibleAdapter`), `builder` (`ContextBuilder`),
   `plan(...)`, `estimate(plan)`, `get_analysis(id)`, `list_analyses(...)`, `usage(since)`, `features()`.
   Other packages should use the HTTP API; nothing imports AI code.
-- Job types: `ai.explain`, `ai.chat`, `ai.compare`, `ai.models`, `ai.test` (light pool; timeouts derived from provider timeout).
+- Job types: `ai.explain`, `ai.chat`, `ai.models`, `ai.test` (light pool; timeouts derived from provider timeout).
 - Binder registered for `ai.cloud_transfer` (params schema `sentinel.ai.schemas.APPROVAL_PARAMS`, TTL 300 s).
 - Evidence written: `ai.interpretation` only. Evidence read: everything except `ai.*` and `deep.*`.
 
 ## 7. Feature flags (`GET /features`)
 
 `ai.local`, `ai.cloud` (available iff DPAPI credentials; enabled iff outbound on and an enabled cloud provider exists),
-`ai.explain`, `ai.chat`, `ai.compare_models`, `ai.binary_transfer` (always unavailable), `ai.native_providers`
+`ai.explain`, `ai.chat`, `ai.binary_transfer` (always unavailable), `ai.native_providers`
 (unavailable: only the OpenAI-compatible adapter exists). No settings keys are registered by this package.
 
-## 8. Storage (migration 100 `ai_core`)
+## 8. Storage (migrations 100 `ai_core`, 101 `ai_reasoning`)
 
 `ai_providers`, `ai_analyses` (AI metadata for foundation `analyses` rows), `ai_cache`, `ai_calls` (usage; never prompts,
-bodies or keys), `ai_chat_messages`, `ai_approval_uses`.
+bodies or keys), `ai_chat_messages`, `ai_approval_uses`. Migration 101 adds `ai_analyses.reasoning` (JSON, nullable).
 
 ## 9. Limitations
 
@@ -339,3 +343,5 @@ bodies or keys), `ai_chat_messages`, `ai_approval_uses`.
 - Model output is untrusted even after validation: the frontend must render it as plain text.
 - AI jobs run in the light pool; a slow provider occupies a light worker for up to `2 × timeout_s + 30 s`.
 - If queuing fails (429 `queue_full`) after an approval was consumed, the approval is spent; request a new one.
+- Compare Models was removed (route `/analysis/compare-models`, the `compare` estimate operation and approval param, job type
+  `ai.compare` and feature flag `ai.compare_models`). Stored `ai.compare` analyses stay loadable and listable.

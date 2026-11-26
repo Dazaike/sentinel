@@ -105,4 +105,10 @@ CREATE TABLE ai_approval_uses (
 );
 """
 
-MIGRATIONS = [(100, "ai_core", V100_AI_CORE)]
+V101_REASONING = """
+-- Reasoning level used/returned for an analysis: JSON {requested, applied, effort, reason, text, text_truncated, tokens}.
+-- NULL on rows created before reasoning levels existed.
+ALTER TABLE ai_analyses ADD COLUMN reasoning TEXT;
+"""
+
+MIGRATIONS = [(100, "ai_core", V100_AI_CORE), (101, "ai_reasoning", V101_REASONING)]

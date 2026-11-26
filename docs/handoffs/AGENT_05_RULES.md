@@ -1,6 +1,6 @@
 # Agent 5 handoff — rule proposals, exclusions and rollback
 
-Branch `agent/05-rules`, worktree `C:/Users/user/sentinel-wt/a05`, base = Wave 1 freeze commit `53b9587`.
+Branch `agent/05-rules`, worktree `<worktrees>/a05`, base = Wave 1 freeze commit `53b9587`.
 Interface doc: `docs/api/rules.md`.
 
 ## Scope completed

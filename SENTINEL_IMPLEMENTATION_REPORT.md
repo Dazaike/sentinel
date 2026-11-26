@@ -39,7 +39,7 @@ intel 7), counted from the composed router. Migrations: `1 foundation_core, 100 
 - Contracts: `docs/integration/LEDGER.md` (ownership, migration ranges, composition, API conventions, evidence vocabulary,
   action names, frozen endpoint shapes, decisions D1–D9). Per-package interfaces: `docs/api/*.md`. Handoffs:
   `docs/handoffs/AGENT_NN_*.md`.
-- Each agent worked on its own branch in its own worktree under `C:/Users/user/sentinel-wt/` with exclusive file
+- Each agent worked on its own branch in its own worktree under `<worktrees>/` with exclusive file
   ownership. The lead reviewed and merged with `--no-ff`.
 - Waves as specified: Wave 0 foundation; Wave 1 static, intel, AI, rules, frontend pass 1 (merged in that order after a
   reconciliation pass of the frontend against the real backends); Wave 2 sandbox, deep, history, frontend pass 2; Wave 3
@@ -147,7 +147,7 @@ release gate.
 - Rollback: stop Sentinel, run `git switch --detach 884bc95` (the pre-upgrade baseline; `git switch main` returns), then
   rebuild `ui/dist` with `cd ui && bun run build`; optionally delete `results/sentinel.db*` and `results/backups/`.
   Legacy data files are not modified by v1.
-- Worktrees under `C:/Users/user/sentinel-wt/` and the `agent/*`, `fix/*` branches can be removed with
+- Worktrees under `<worktrees>/` and the `agent/*`, `fix/*` branches can be removed with
   `git worktree remove <path>` and `git branch -D <branch>` once you no longer want them for review.
 
 ## 7. Disabled, gated or unverified

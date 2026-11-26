@@ -16,6 +16,8 @@ import { useInvestigationData } from "./data"
 import { STATUS_LABEL } from "./evidence"
 import { EvidenceTab } from "./EvidenceTab"
 import { OverviewTab } from "./OverviewTab"
+import { useRecommendationActions } from "./recommendations"
+import { TARGET_LABEL } from "./triage"
 
 // Advanced tabs load on first use (separate chunks).
 const BehaviorTab = lazy(() => import("@/features/history/BehaviorTab").then((m) => ({ default: m.BehaviorTab })))
@@ -108,12 +110,13 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
     setFocus(eid)
     go("evidence")
   }
+  const rec = useRecommendationActions({ inv: inv ?? null, evidence, goTab: go, onChanged: refresh })
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex items-start gap-2 border-b px-4 py-3">
         <div className="min-w-0 flex-1">
-          <div className="font-mono text-[11px] text-muted-foreground">{inv ? `${inv.target.type} investigation` : "Investigation"}</div>
+          <div className="font-mono text-[11px] text-muted-foreground">{inv ? `${TARGET_LABEL[inv.target.type]} investigation` : "Investigation"}</div>
           <h2 className="text-[15px] font-medium break-all">{inv?.target.label ?? id}</h2>
           {inv && (
             <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
@@ -141,6 +144,7 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
           <div className="border-b px-4 py-2.5">
             <ReviewState key={`${inv.id}:${inv.revision}`} inv={inv} onSaved={refresh} />
           </div>
+          <div className="grid gap-2 px-4 pt-2 empty:hidden">{rec.node}</div>
           <Tabs value={tab} onValueChange={go} className="flex min-h-0 flex-1 flex-col">
             <TabsList aria-label="Investigation sections">
               {TABS.map((t) => (
@@ -160,6 +164,8 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
                 aiError={d.ai.error ?? d.ai.data?.analysesError ?? null}
                 aiLoading={d.ai.loading}
                 onEvidence={showEvidence}
+                onRecommendation={rec.onRecommendation}
+                onChanged={refresh}
                 onAnalysis={() => {
                   d.ai.reload()
                   d.evidence.reload()
@@ -171,7 +177,7 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
               {d.evidence.loading && !d.evidence.data ? (
                 <Loading />
               ) : (
-                <EvidenceTab evidence={evidence} total={d.evidence.data?.total ?? null} latestVerdict={latestVerdict} focus={focus} onEvidence={setFocus} />
+                <EvidenceTab evidence={evidence} total={d.evidence.data?.total ?? null} latestVerdict={latestVerdict} focus={focus} onEvidence={setFocus} onRecommendation={rec.onRecommendation} />
               )}
             </TabsContent>
             <TabsContent value="research" forceMount={keep("research")}>

@@ -109,6 +109,7 @@ const CONFLICT_REASONS: Record<string, string> = {
   unreconciled_sessions: "An interrupted session must be reconciled or cleaned up first.",
   instance_may_exist: "The sandbox instance may still exist. Use cleanup instead.",
   state_changed: "The session changed while the request ran. Reload it.",
+  session_active: "Another run is using the sandbox box. Stop it first, then try again.",
   // history (docs/api/history.md §2)
   not_draft: "Only a draft baseline can be approved. Reload to see its current status.",
   duplicate: "An identical entry already exists.",
@@ -139,5 +140,7 @@ export function describeError(e: unknown): { title: string; message: string; cod
   if (err.code === "approval_invalid" && err.reason && APPROVAL_REASONS[err.reason]) message = `The approval cannot be used: ${APPROVAL_REASONS[err.reason]}.`
   if ((err.code === "conflict" || err.code === "budget_exceeded") && err.reason && CONFLICT_REASONS[err.reason]) message = CONFLICT_REASONS[err.reason]
   if (err.code === "invalid_response") message = `The server answered in an unexpected shape (${err.message}). The backend may be older or newer than this UI.`
+  // sandbox start/stop/cleanup failures carry a plain-language cause in `details.why` (never text from the sample)
+  if (err.code === "upstream_error" && typeof err.details?.why === "string" && err.details.why) message = `${message}: ${err.details.why}`
   return { title: TITLES[err.code] ?? "Request failed", message, code: err.code, requestId: err.requestId, reason: err.reason, fields: fieldErrors(err) }
 }

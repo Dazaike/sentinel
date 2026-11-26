@@ -1,6 +1,6 @@
 # Agent 1 handoff — Backend architecture and infrastructure (Wave 0)
 
-Branch `agent/01-foundation`, worktree `C:/Users/user/sentinel-wt/a01`, based on `35cb87b`.
+Branch `agent/01-foundation`, worktree `<worktrees>/a01`, based on `35cb87b`.
 Frozen interface for downstream agents: `docs/api/foundation.md`.
 
 ## Scope completed

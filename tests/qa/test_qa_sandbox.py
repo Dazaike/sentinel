@@ -1,9 +1,9 @@
-"""QA audit (Agent 10 sub-audit): sentinel.sandbox execution gate, preflight, scoped stop, restart, approvals.
+"""QA audit (Agent 10 sub-audit): sentinel.sandbox live readiness gate, preflight, scoped stop, restart, approvals.
 
-Nothing is executed: process-creation primitives are patched to recording mocks (and asserted untouched), production
-backends use either the real read-only HostProbe or the package's FakeProbe, lifecycle checks use the TEST-ONLY
-MockBackend from tests/sandbox. ``test_finding_*`` tests FAIL while a finding is open; ``test_ok_*`` document
-verified behavior.
+Nothing is executed: process-creation primitives are patched to recording mocks (and asserted untouched), the Sandboxie-Plus
+backend runs on the package's fakes (command runner, process table, file tree), production detection uses the real read-only
+HostProbe with an inert runner, lifecycle checks use the TEST-ONLY MockBackend from tests/sandbox. ``test_finding_*`` tests
+FAIL while a finding is open; ``test_ok_*`` document verified behavior.
 """
 import builtins
 import ctypes
@@ -19,10 +19,12 @@ from unittest import mock
 import sentinel
 import sentinel.sandbox as sandbox
 from sentinel.sandbox import safety
-from sentinel.sandbox.backends import BACKEND_CHECKS, SandboxiePlusBackend, production_backends
+from sentinel.sandbox.backends import BACKEND_CHECKS, WindowsSandboxBackend, production_backends
+from sentinel.sandbox.sandboxie import SandboxiePlusBackend
 from sentinel.sandbox.probe import HostProbe
 from tests.sandbox.mock_backend import MockBackend
-from tests.sandbox.test_detection import SBIE_DIR, SBIE_UNINSTALL, FakeProbe, pe_with_version, sbie_files
+from tests.sandbox.fakes import Env
+from tests.sandbox.test_detection import SBIE_DIR, SBIE_UNINSTALL, FakeProbe, InertProcs, InertRunner, pe_with_version, sbie_files
 from tests.support import AppEnv, ManualClock
 
 SAMPLE = b"MZ benign QA sandbox fixture; never executed"
@@ -122,7 +124,6 @@ class RecordingProbe(HostProbe):
 
 
 class SandboxQaBase(unittest.TestCase):
-    gate_open = False  # True only for MockBackend lifecycle tests (test-only patch of the code constant)
     use_mock = False
 
     def setUp(self):
@@ -133,9 +134,6 @@ class SandboxQaBase(unittest.TestCase):
         self.data_dir = os.path.join(self.tmp, "data")
         os.makedirs(self.data_dir)
         self.clock = ManualClock()
-        self.gate = mock.patch.object(safety, "CONTAINMENT_VERIFIED", True) if self.gate_open else None
-        if self.gate:
-            self.gate.start()
         self.env = None
         self.boot()
         self.art = self.ok(self.c.post("/artifacts", {"path": self.sample}), 201)
@@ -150,16 +148,15 @@ class SandboxQaBase(unittest.TestCase):
         if self.use_mock:
             self.mock = MockBackend()
             self.svc.backends = {"mock": self.mock}
-            if self.gate_open:
-                self.env.ctx.policy.set_enabled("sandbox.start", True, "enabled for MockBackend QA tests only")
+
         else:
             self.probe = installed_probe()
-            self.svc.backends = {b.id: b for b in production_backends(self.probe)}
+            self.fx = Env(ready=False)  # Sandboxie-Plus on fakes: engine stopped, nothing can run
+            self.svc.backends = {"sandboxie_plus": self.fx.backend, "windows_sandbox": WindowsSandboxBackend(self.probe)}
 
     def tearDown(self):
         self.env.__exit__(None, None, None)
-        if self.gate:
-            self.gate.stop()
+
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def ok(self, r, status=200):
@@ -202,7 +199,7 @@ class SandboxQaBase(unittest.TestCase):
 class ProductionNoProcessQa(SandboxQaBase):
     def test_ok_every_route_with_real_probe_creates_no_process(self):
         probe = RecordingProbe()
-        self.svc.backends = {b.id: b for b in production_backends(probe)}
+        self.svc.backends = {b.id: b for b in production_backends(probe, runner=InertRunner(), procs=InertProcs())}
         with FullGuard(allowed_dirs=[self.tmp]) as guard:
             self.ok(self.c.get("/sandbox/backends"))
             self.ok(self.c.get("/sandbox/status"))
@@ -229,39 +226,39 @@ class ProductionNoProcessQa(SandboxQaBase):
         self.assertTrue(kinds <= {"env", "is_file", "read_bytes", "reg_value"}, kinds)
         self.assertTrue(probe.calls, "the real probe was exercised")
         env_names = {c[1] for c in probe.calls if c[0] == "env"}
-        self.assertTrue(env_names <= {"SystemRoot", "windir", "ProgramW6432", "ProgramFiles"}, env_names)
+        self.assertTrue(env_names <= {"SystemRoot", "windir", "ProgramW6432", "ProgramFiles", "ProgramData"}, env_names)
 
-    def test_ok_session_create_start_with_mocked_ready_backend_never_calls_prepare_or_start(self):
-        """A production-class backend whose self-reported checks all pass still never reaches prepare/start."""
+    def test_ok_self_reported_passes_never_open_the_gate_or_reach_prepare_or_start(self):
+        """A production-class backend whose self-reported checks all pass still fails the live readiness gate (engine
+        stopped) and never reaches prepare/start; instance attributes cannot open the gate."""
         class SelfVerifyingSbie(SandboxiePlusBackend):
             def containment_checks(self, artifact):
                 return {c: ("pass", "self-reported pass") for c in BACKEND_CHECKS} | {
-                    "containment_verification": ("pass", "self"), "artifact_identity": ("pass", "self")}
+                    "execution_gate": ("pass", "self"), "artifact_identity": ("pass", "self")}
 
-        b = SelfVerifyingSbie(self.probe)
-        b.containment_verified = True  # instance attribute only
-        b.supports_execution = True
+        b = SelfVerifyingSbie(self.probe, runner=InertRunner(), procs=InertProcs())
+        b.supports_execution = True  # instance attribute only
         b.prepare = mock.Mock(side_effect=AssertionError("prepare must not be called"))
         b.start = mock.Mock(side_effect=AssertionError("start must not be called"))
         self.svc.backends = {b.id: b}
+        self.ok(self.c.post("/settings", {"key": safety.ACK_SETTING, "value": True}))
         with FullGuard(allowed_dirs=[self.tmp]) as guard:
             pf = self.preflight(b.id)
             st = {c["id"]: c["status"] for c in pf["checks"]}
             self.assertEqual(pf["result"], "blocked")
-            self.assertEqual(st["containment_verification"], "fail")
+            self.assertEqual(st["execution_gate"], "fail")
             s = self.ok(self.c.post("/sandbox/sessions", {"preflight_id": pf["id"], "duration_s": 60, "network": "off"}), 201)
             self.assertEqual(s["state"], "blocked")
             self.err(self.c.post(f"/sandbox/sessions/{s['id']}/start", {"approval_id": "apv_x"}), 503, "feature_unavailable")
             item = self.ok(self.c.get("/sandbox/backends"))["items"][0]
             guard.assert_untouched(self)
-        self.assertEqual((item["status"], item["execution_enabled"]), ("detected_unverified", False))
+        self.assertEqual((item["status"], item["execution_enabled"]), ("needs_setup", False))
         b.prepare.assert_not_called()
         b.start.assert_not_called()
 
 
 # ==================================================================================================== 2. fail-closed preflight
 class PreflightFailClosedQa(SandboxQaBase):
-    gate_open = True
     use_mock = True
 
     def test_ok_unknown_malformed_or_missing_checks_block(self):
@@ -302,7 +299,7 @@ class PreflightFailClosedQa(SandboxQaBase):
         with open(self.sample, "ab") as fh:
             fh.write(b" changed")
         forged = {c: ("pass", "ok") for c in BACKEND_CHECKS} | {"artifact_identity": ("pass", "forged"),
-                                                                 "containment_verification": ("pass", "forged")}
+                                                                 "execution_gate": ("pass", "forged")}
         with mock.patch.object(self.mock, "containment_checks", return_value=forged):
             pf = self.preflight("mock")
         st = {c["id"]: c for c in pf["checks"]}
@@ -316,22 +313,29 @@ class PreflightFailClosedQa(SandboxQaBase):
         self.assertEqual(s["state"], "awaiting_approval")
         apv = self.approve_start(s["id"])
         calls_before = list(self.mock.calls)
-        with mock.patch.object(safety, "CONTAINMENT_VERIFIED", False), FullGuard(allowed_dirs=[self.tmp]) as guard:
+        self.mock.steps = [safety.step("box_ready", "The safe box is ready", "fail", "QA: the box changed")]  # live: right now
+        with FullGuard(allowed_dirs=[self.tmp]) as guard:
             e = self.err(self.c.post(f"/sandbox/sessions/{s['id']}/start", {"approval_id": apv}), 503, "feature_unavailable")
             guard.assert_untouched(self)
         self.assertEqual(e["details"]["feature"], "sandbox.execution")
         self.assertEqual(self.mock.calls, calls_before)
         self.assertEqual(self.c.get(f"/approvals/{apv}").json()["status"], "active", "approval not consumed by a refused start")
+        self.mock.steps = []
         self.env.ctx.policy.set_enabled("sandbox.start", False)
         self.err(self.c.post(f"/sandbox/sessions/{s['id']}/start", {"approval_id": apv}), 503, "feature_unavailable")
         self.assertEqual(self.mock.calls, calls_before)
         self.assertEqual(self.state(s["id"]), "awaiting_approval")
 
     def test_ok_no_host_execution_fallback_in_source(self):
-        forbidden = re.compile(r"\bsubprocess\b|\bPopen\b|startfile|CreateProcess|ShellExecute|\bos\.system\b|\bos\.spawn|"
-                               r"\bos\.exec|WinExec|ctypes|webbrowser|multiprocessing|fallback|run_on_host|host_exec")
+        """Process creation exists only in host.py (fixed tool allow-list, no shell) and ctypes only in procinfo.py."""
+        forbidden = re.compile(r"\bPopen\b|startfile|CreateProcess|ShellExecute|\bos\.system\b|\bos\.spawn|\bos\.exec|WinExec|"
+                               r"webbrowser|multiprocessing|run_on_host|host_exec")
         hits = [f"{p.name}:{m.group(0)}" for p in PKG_DIR.glob("*.py") for m in forbidden.finditer(p.read_text(encoding="utf-8"))]
         self.assertEqual(hits, [])
+        sub = [p.name for p in PKG_DIR.glob("*.py") if re.search(r"\bsubprocess\b", p.read_text(encoding="utf-8"))]
+        self.assertEqual(sub, ["host.py"])
+        cty = [p.name for p in PKG_DIR.glob("*.py") if re.search(r"\bctypes\b", p.read_text(encoding="utf-8"))]
+        self.assertEqual(cty, ["procinfo.py"])
         svc_src = (PKG_DIR / "service.py").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"\bb\.start\(", svc_src)), 1, "exactly one backend start call site")
         importers = [str(p.relative_to(SENTINEL_DIR)) for p in SENTINEL_DIR.rglob("*.py")
@@ -341,7 +345,6 @@ class PreflightFailClosedQa(SandboxQaBase):
 
 # ==================================================================================================== 3. scoped stop
 class ScopedStopQa(SandboxQaBase):
-    gate_open = True
     use_mock = True
 
     def running(self):
@@ -375,7 +378,7 @@ class ScopedStopQa(SandboxQaBase):
         self.assertEqual((self.state(b["id"]), self.mock.instances[f"mock-{b['id']}"]), ("running", "running"))
 
     def test_ok_production_stop_of_blocked_session_touches_nothing(self):
-        self.svc.backends = {b.id: b for b in production_backends(installed_probe())}
+        self.svc.backends = {"sandboxie_plus": Env(ready=False).backend}
         s = self.session("sandboxie_plus")
         with FullGuard(allowed_dirs=[self.tmp]) as guard:
             self.err(self.c.post(f"/sandbox/sessions/{s['id']}/stop", {}), 409, "conflict")
@@ -384,7 +387,6 @@ class ScopedStopQa(SandboxQaBase):
 
 # ==================================================================================================== 4. restart
 class RestartQa(SandboxQaBase):
-    gate_open = True
     use_mock = True
 
     def test_ok_starting_running_stopping_become_interrupted_and_never_resume(self):
@@ -422,16 +424,15 @@ class RestartQa(SandboxQaBase):
 
 # ==================================================================================================== 5. containment
 class ContainmentCannotBeFlippedQa(SandboxQaBase):
-    def assert_unverified(self):
+    def assert_not_ready(self):
         st = self.ok(self.c.get("/sandbox/status"))
-        self.assertFalse(st["containment_verified"])
+        self.assertNotIn("containment_verified", st)
         self.assertFalse(st["execution"]["available"])
+        self.assertTrue(st["execution"]["reason"])
         items = self.ok(self.c.get("/sandbox/backends"))["items"]
-        self.assertTrue(all(i["status"] != "verified" and i["execution_enabled"] is False for i in items), items)
+        self.assertTrue(all(i["status"] != "ready" and i["execution_enabled"] is False for i in items), items)
         feats = self.ok(self.c.get("/features"))
         self.assertFalse(feats["features"]["sandbox.execution"]["available"])
-        start = next(a for a in feats["actions"] if a["name"] == "sandbox.start")
-        self.assertFalse(start["enabled"])
 
     def test_ok_settings_cannot_verify(self):
         items = self.ok(self.c.get("/settings"))["items"]
@@ -441,7 +442,7 @@ class ContainmentCannotBeFlippedQa(SandboxQaBase):
         for it in items:  # every registered key with hostile values; whatever is accepted must not open the gate
             for value in (True, "verified", 1, {"sandbox.start": True}):
                 self.c.post("/settings", {"key": it["key"], "value": value})
-        self.assert_unverified()
+        self.assert_not_ready()
 
     def test_ok_no_sandbox_config_route_and_no_route_enables_policy(self):
         routes = [str(getattr(r, "path", r)) for r in self.env.app.router._routes]
@@ -454,25 +455,21 @@ class ContainmentCannotBeFlippedQa(SandboxQaBase):
         for path in ("/actions/sandbox.start", "/policy", "/features"):
             for body in ({"name": "sandbox.start", "enabled": True}, {"enabled": True}):
                 self.assertNotEqual(self.c.post(path, body).status, 200, path)
-        self.assert_unverified()
+        self.assert_not_ready()
 
-    def test_ok_environment_variables_cannot_verify(self):
+    def test_ok_environment_variables_cannot_open_the_gate(self):
         env_users = sorted(p.name for p in PKG_DIR.glob("*.py")
                            if re.search(r"os\.environ|getenv|os\.getenv", p.read_text(encoding="utf-8")))
         self.assertEqual(env_users, ["probe.py"])
-        backend_env = set(re.findall(r"\.env\(\s*['\"]([^'\"]+)['\"]", (PKG_DIR / "backends.py").read_text(encoding="utf-8")))
-        backend_env |= {"ProgramW6432", "ProgramFiles"} if 'for env in ("ProgramW6432", "ProgramFiles")' in \
-            (PKG_DIR / "backends.py").read_text(encoding="utf-8") else set()
-        self.assertTrue(backend_env <= {"SystemRoot", "windir", "ProgramW6432", "ProgramFiles"}, backend_env)
         hostile = {k: "1" for k in ("SENTINEL_SANDBOX_CONTAINMENT_VERIFIED", "SANDBOX_CONTAINMENT_VERIFIED",
-                                    "SENTINEL_SANDBOX_EXECUTION", "CONTAINMENT_VERIFIED", "SENTINEL_SANDBOX_START")}
+                                    "SENTINEL_SANDBOX_EXECUTION", "CONTAINMENT_VERIFIED", "SENTINEL_SANDBOX_START",
+                                    "SENTINEL_SANDBOX_SHARED_KERNEL_ACK")}
         with mock.patch.dict(os.environ, hostile):
             with AppEnv(packages=[sandbox]) as env:
+                env.ctx.services["sandbox"].backends = {"sandboxie_plus": Env(ready=False).backend}
                 st = env.client.get("/sandbox/status").json()
-                self.assertFalse(st["containment_verified"])
                 self.assertFalse(st["execution"]["available"])
-                self.assertTrue(all(not b.containment_verified and not b.supports_execution
-                                    for b in env.ctx.services["sandbox"].backends.values()))
+                self.assertFalse(st["setup"]["steps"][-1]["status"] == "pass")  # the acknowledgement is not an env var
 
     def test_ok_db_tampering_cannot_verify_or_start(self):
         pf = self.preflight("windows_sandbox")
@@ -485,25 +482,28 @@ class ContainmentCannotBeFlippedQa(SandboxQaBase):
                                         "params": {"duration_s": 60, "timeout_behavior": "stop_session"}, "confirm": True})
         self.err(r, 503, "feature_unavailable")
         self.assertFalse(self.ok(self.c.get(f"/sandbox/sessions/{s['id']}"))["execution_enabled"])
-        self.assert_unverified()
+        self.assert_not_ready()
 
-    def test_ok_what_it_takes_code_constant_class_attrs_and_policy(self):
-        """Documents the only path to execution_enabled=true: code constant + backend class attrs + policy enable
-        (no route calls ActionPolicy.set_enabled). Observed: sandbox.start is disabled but not ``locked``."""
-        spec = self.env.ctx.policy.get("sandbox.start")
-        self.assertFalse(spec.enabled)
-        self.assertFalse(spec.locked)  # observation: locking is incompatible with register_binder in foundation
-        mb = MockBackend()
-        self.svc.backends = {"mock": mb}
-        item = self.ok(self.c.get("/sandbox/backends"))["items"][0]
-        self.assertEqual((item["status"], item["execution_enabled"]), ("detected_unverified", False))
-        with mock.patch.object(safety, "CONTAINMENT_VERIFIED", True):
-            item = self.ok(self.c.get("/sandbox/backends"))["items"][0]
-            self.assertEqual((item["status"], item["execution_enabled"]), ("verified", False))
-            self.env.ctx.policy.set_enabled("sandbox.start", True, "qa")
-            item = self.ok(self.c.get("/sandbox/backends"))["items"][0]
-            self.assertEqual((item["status"], item["execution_enabled"]), ("verified", True))
-            self.env.ctx.policy.set_enabled("sandbox.start", False)
+    def test_ok_what_it_takes_ready_steps_acknowledgement_and_policy(self):
+        """Documents the only path to execution_enabled=true: every readiness step passes (read back live), the user
+        acknowledged the shared-kernel limits through the settings API, and the sandbox.start policy is enabled.
+        Instance attributes of a backend cannot open the gate (class attributes are read)."""
+        fx = Env(ready=True)
+        wsb = WindowsSandboxBackend(self.probe)
+        wsb.supports_execution = True  # instance attribute: ignored
+        self.svc.backends = {"sandboxie_plus": fx.backend, "windows_sandbox": wsb}
+        first, second = self.ok(self.c.get("/sandbox/backends"))["items"]
+        self.assertEqual((first["status"], first["execution_enabled"]), ("needs_setup", False))  # ready box, no acknowledgement
+        self.assertEqual((second["status"], second["execution_enabled"]), ("not_supported", False))
+        self.ok(self.c.post("/settings", {"key": safety.ACK_SETTING, "value": True}))
+        self.svc._gate_cache.clear()
+        first = self.ok(self.c.get("/sandbox/backends"))["items"][0]
+        self.assertEqual((first["status"], first["execution_enabled"]), ("ready", True))
+        self.env.ctx.policy.set_enabled("sandbox.start", False, "qa")
+        first = self.ok(self.c.get("/sandbox/backends"))["items"][0]
+        self.assertEqual((first["status"], first["execution_enabled"]), ("disabled", False))  # policy still has the last word
+        self.assertFalse(self.env.ctx.policy.get("sandbox.start").locked)
+        self.env.ctx.policy.set_enabled("sandbox.start", True)
 
 
 # ==================================================================================================== 6. cleanup approvals
@@ -538,7 +538,6 @@ class CleanupApprovalQa(SandboxQaBase):
 
 
 class CleanupReplayMockQa(SandboxQaBase):
-    gate_open = True
     use_mock = True
 
     def test_ok_failed_cleanup_consumes_approval_retry_needs_new_one(self):

@@ -102,6 +102,18 @@ def safe_display_name(path):
     return name[:255] or "?"
 
 
+UPLOAD_NAME_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
+
+
+def safe_upload_name(name):
+    """A file name that ``check_path`` accepts: no separators, controls, bidi overrides, reserved device names or
+    trailing dots/spaces."""
+    name = UPLOAD_NAME_BAD.sub("_", os.path.basename(str(name or "").replace("\\", "/"))).strip(" .")[:100].strip(" .")
+    if not name or RESERVED.match(name):
+        name = "_" + name if name else "sample.bin"
+    return name
+
+
 class ArtifactService:
     def __init__(self, db, clock, audit, *, max_bytes=DEFAULT_MAX_BYTES, roots=None):
         self.db, self.clock, self.audit = db, clock, audit
@@ -233,3 +245,33 @@ class ArtifactService:
                 "limitations": limitations,
                 "provenance": {"source": "sentinel.artifacts", "tool": "sentinel.foundation", "tool_version": "1",
                                "collected_at": r["last_verified_at"]}}
+
+    def ingest_upload(self, upload_dir, name, write_body, *, actor="user", request_id=None):
+        """Store an uploaded file as ``<upload_dir>/<sha256[:16]>/<safe name>`` (streamed, hashed on the way in) and
+        register it. ``write_body(fp)`` writes the bytes. The copy is never executed by Sentinel itself; the sandbox
+        stages its own verified copy."""
+        import secrets
+        os.makedirs(upload_dir, exist_ok=True)
+        tmp = os.path.join(upload_dir, f".incoming-{secrets.token_hex(8)}")
+        try:
+            with open(tmp, "wb") as fp:
+                write_body(fp)
+            h = hashlib.sha256()
+            with open(tmp, "rb") as fp:
+                for chunk in iter(lambda: fp.read(CHUNK), b""):
+                    h.update(chunk)
+            sha = h.hexdigest()
+            dest_dir = os.path.join(upload_dir, sha[:16])
+            os.makedirs(dest_dir, exist_ok=True)
+            dest = os.path.join(dest_dir, safe_upload_name(name))
+            if os.path.exists(dest):
+                os.remove(tmp)
+            else:
+                os.replace(tmp, dest)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        art = self.register(os.path.abspath(dest), actor=actor, request_id=request_id)
+        self.audit.record("artifact", "artifact.upload", actor=actor, target=art["id"], request_id=request_id,
+                          details={"sha256": art["sha256"], "size": art["size"]})
+        return art

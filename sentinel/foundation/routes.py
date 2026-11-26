@@ -1,4 +1,5 @@
 """Foundation /api/v1 routes."""
+import os
 import re
 
 from .errors import ApiError
@@ -71,7 +72,7 @@ def register(router, ctx):
     def inv_list(req):
         limit, offset = page_params(req)
         items, total = ctx.investigations.list(status=_enum_arg(req, "status", STATUSES),
-                                               target_type=_enum_arg(req, "target_type", ("process", "connection", "finding", "artifact")),
+                                               target_type=_enum_arg(req, "target_type", ("process", "connection", "finding", "artifact", "search", "folder")),
                                                limit=limit, offset=offset)
         return paged(items, limit, offset, total)
 
@@ -177,6 +178,17 @@ def register(router, ctx):
     def art_revalidate(req):
         return ctx.artifacts.revalidate(req.params["id"])
 
+    UPLOAD_MAX = 256 * 1024 * 1024
+
+    def art_upload(req):
+        """Drag-and-drop / file-picker intake: the browser cannot reveal a file's real path, so the bytes are streamed
+        to ``<data_dir>/uploads`` and registered like any other artifact. Body: raw bytes (application/octet-stream);
+        ``?name=`` is the display name."""
+        art = ctx.artifacts.ingest_upload(os.path.join(ctx.config.data_dir, "uploads"), req.arg("name") or "sample.bin",
+                                          req.stream_body, request_id=req.request_id)
+        return Response(201, art)
+
+    r.post("/artifacts/upload", art_upload, name="artifacts.upload", max_body=UPLOAD_MAX, raw=True)
     r.post("/artifacts", art_register, name="artifacts.register", schema=ARTIFACT_SCHEMA)
     r.get("/artifacts", art_list, name="artifacts.list")
     r.get("/artifacts/:id", art_get, name="artifacts.get")

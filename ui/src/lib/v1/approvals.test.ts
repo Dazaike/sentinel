@@ -5,7 +5,7 @@ import {
   ApprovalBoundaryError,
   chatBody,
   cloudApprovalDraft,
-  compareBody,
+  aiReplayBody,
   draftAcceptApproval,
   draftRollbackApproval,
   explainBody,
@@ -18,7 +18,7 @@ import {
 import { fakeClient, jsonResponse } from "./testkit"
 import type { Approval } from "./types"
 import { contract } from "@/features/__fixtures__/captured/contract"
-import { fxEstimateChatCloud, fxEstimateCloud, fxEstimateCompare, fxEstimateLocal } from "@/features/analysis/__fixtures__/analysis"
+import { fxEstimateChatCloud, fxEstimateCloud, fxEstimateLocal } from "@/features/analysis/__fixtures__/analysis"
 import { fxIntelApprovalNeeded } from "@/features/research/__fixtures__/research"
 import { fxAcceptResult, fxRollbackResult } from "@/features/rules/__fixtures__/rules"
 
@@ -54,12 +54,10 @@ describe("issuing approvals", () => {
     expect(Object.keys((calls[0].body as { params: object }).params).sort()).toEqual(["budget", "mode", "model", "operation", "provider_id"])
   })
 
-  test("chat and compare use their own approval_request", async () => {
+  test("chat uses its own approval_request", async () => {
     const { client, calls } = fakeClient(() => jsonResponse(201, { approval: approval() }))
     await issueApproval(cloudApprovalDraft(fxEstimateChatCloud), userConfirmed(), client)
-    await issueApproval(cloudApprovalDraft(fxEstimateCompare), userConfirmed(), client)
     expect(calls[0].body).toEqual(fxEstimateChatCloud.approval_request)
-    expect(calls[1].body).toEqual(fxEstimateCompare.approval_request)
   })
 
   test("a cloud estimate without approval_request cannot be sent", () => {
@@ -96,7 +94,6 @@ describe("using approvals", () => {
     expect(needsApproval(fxEstimateCloud)).toBe(true)
     expect(needsApproval({ ...fxEstimateCloud, requires_approval: false })).toBe(true)
     expect(needsApproval({ ...fxEstimateCloud, requires_approval: false, cache: { hit: true, analysis_id: "an_x" } })).toBe(false)
-    expect(needsApproval(fxEstimateCompare)).toBe(true)
   })
 
   test("local explain never carries an approval", () => {
@@ -119,12 +116,18 @@ describe("using approvals", () => {
     expect(contract.ai_explain_cloud_accepted.status).toBe(202)
   })
 
-  test("cloud chat and compare bodies", () => {
+  test("cloud chat body takes the message from the approved request", () => {
     const chat = chatBody({ message: "other", provider_id: "x" }, fxEstimateChatCloud, approval())
     expect(chat.message).toBe(fxEstimateChatCloud.approval_request!.params.message as string)
     expect(chat.approval_id).toBe("apv_1")
-    const cmp = compareBody({ investigation_id: "inv_x", targets: [] }, fxEstimateCompare, approval())
-    expect(cmp.targets).toEqual(fxEstimateCompare.approval_request!.params.targets as never)
+  })
+
+  test("the reasoning level comes from the approved request, not from the form", () => {
+    const approved = { ...fxEstimateCloud, approval_request: { ...fxEstimateCloud.approval_request!, params: { ...fxEstimateCloud.approval_request!.params, reasoning: "high" } } }
+    const form = { investigation_id: "inv_x", provider_id: "aip", reasoning: "off" as const }
+    expect(explainBody(form, approved, approval()).reasoning).toBe("high")
+    expect(aiReplayBody(form, approved, approval()).reasoning).toBe("high")
+    expect(explainBody(form, fxEstimateLocal, null).reasoning).toBe("off")
   })
 
   test("rule accept needs confirmation, a preview and a rules.accept approval; validates the answer", async () => {

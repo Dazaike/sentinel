@@ -10,7 +10,7 @@ from . import estimate as est
 from . import schemas
 from .service import budget_error
 
-KINDS = ("ai.explain", "ai.chat", "ai.compare")
+KINDS = ("ai.explain", "ai.chat", "ai.compare")  # ai.compare: legacy rows stay listable; nothing creates them any more
 
 
 def _required(path, message):
@@ -69,35 +69,13 @@ def register(router, ctx, svc):
         inv_id = b["investigation_id"]
         ctx.investigations.get(inv_id, with_snapshot=False)
         op, mode, budget = b.get("operation") or "explain", b.get("mode") or "quick", est.normalize_budget(b.get("budget"))
-        if op == "compare":
-            if not b.get("targets"):
-                raise _required("$.targets", "compare estimates need targets")
-            plans = []
-            for t in b["targets"]:
-                p, model = svc.provider_for_use(t["provider_id"], t.get("model"))
-                plans.append(svc.plan("explain", inv_id, p, model, mode, budget))
-            items = [svc.estimate(pl) for pl in plans]
-            cloud = [pl for pl in plans if pl.locality == "cloud"]
-            params = {"operation": "compare", "targets": [{"provider_id": pl.provider["id"], "model": pl.model} for pl in plans],
-                      "mode": mode, "budget": budget}
-            known = all(i["price_known"] for i in items)
-            return {"estimate": {
-                "operation": "compare", "targets": items, "input_tokens": sum(i["input_tokens"] for i in items),
-                "output_tokens": sum(i["output_tokens"] for i in items),
-                "cost": round(sum(i["cost"] for i in items), 6) if known else None, "price_known": known, "currency": "USD",
-                "seconds": None, "locality": "cloud" if len(cloud) == len(plans) else ("mixed" if cloud else "local"),
-                "requires_approval": bool(cloud), "approval_action": "ai.cloud_transfer" if cloud else None,
-                "approval_request": {"action": "ai.cloud_transfer", "target": {"investigation_id": inv_id}, "params": params,
-                                     "confirm": True} if cloud else None,
-                "transfer_preview": svc.transfer_preview(cloud[0]) if cloud else items[0]["transfer_preview"],
-                "limitations": ["Each target is estimated independently; see targets."]}}
         if not b.get("provider_id"):
             raise _required("$.provider_id", "provider_id is required")
         if op == "chat" and not b.get("message"):
             raise _required("$.message", "chat estimates need the message")
         p, model = svc.provider_for_use(b["provider_id"], b.get("model"))
         kw = {"message": b.get("message"), "history_ids": svc.current_history_ids(inv_id)} if op == "chat" else {}
-        return {"estimate": svc.estimate(svc.plan(op, inv_id, p, model, mode, budget, **kw))}
+        return {"estimate": svc.estimate(svc.plan(op, inv_id, p, model, mode, budget, reasoning=b.get("reasoning"), **kw))}
 
     def explain(req):
         b = req.body
@@ -105,51 +83,22 @@ def register(router, ctx, svc):
         ctx.investigations.get(inv_id, with_snapshot=False)
         p, model = svc.provider_for_use(b["provider_id"], b.get("model"))
         mode, budget = b.get("mode") or "quick", est.normalize_budget(b.get("budget"))
-        plan = svc.plan("explain", inv_id, p, model, mode, budget)
+        reasoning = est.normalize_reasoning(b.get("reasoning"))
+        plan = svc.plan("explain", inv_id, p, model, mode, budget, reasoning=reasoning)
         approval_id = None
         if not svc.cache_lookup(plan.cache_key):
             svc.check_reachable(p)
             if plan.budget_error:
                 raise budget_error(plan.budget_error)
             if p["locality"] == "cloud":
-                params = svc.canonical_params("explain", p["id"], model, mode, budget)
+                params = svc.canonical_params("explain", p["id"], model, mode, budget, reasoning=reasoning)
                 svc.consume_cloud_approval(b.get("approval_id"), inv_id, params, request_id=req.request_id)
                 approval_id = b["approval_id"]
         estimate_ = svc.estimate(plan)
         job, _ = ctx.jobs.submit("ai.explain", {"investigation_id": inv_id, "provider_id": p["id"], "model": model, "mode": mode,
-                                                "budget": budget, "approval_id": approval_id},
+                                                "budget": budget, "reasoning": reasoning, "approval_id": approval_id},
                                  investigation_id=inv_id, timeout_s=svc.job_timeout(p), actor="user", request_id=req.request_id)
         return accepted(job, estimate_)
-
-    def compare(req):
-        b = req.body
-        inv_id = b["investigation_id"]
-        ctx.investigations.get(inv_id, with_snapshot=False)
-        mode, budget = b.get("mode") or "quick", est.normalize_budget(b.get("budget"))
-        plans, seen = [], set()
-        for t in b["targets"]:
-            p, model = svc.provider_for_use(t["provider_id"], t.get("model"))
-            if (p["id"], model) in seen:
-                raise ValidationFailed("duplicate compare target",
-                                       [{"path": "$.targets", "code": "duplicate", "message": f"{p['id']}:{model}"}])
-            seen.add((p["id"], model))
-            plan = svc.plan("explain", inv_id, p, model, mode, budget)
-            if not svc.cache_lookup(plan.cache_key):
-                svc.check_reachable(p)
-                if plan.budget_error:
-                    raise budget_error(plan.budget_error, provider_id=p["id"], model=model)
-            plans.append(plan)
-        targets = [{"provider_id": pl.provider["id"], "model": pl.model} for pl in plans]
-        approval_id = None
-        if any(pl.locality == "cloud" for pl in plans):
-            params = {"operation": "compare", "targets": targets, "mode": mode, "budget": budget}
-            svc.consume_cloud_approval(b.get("approval_id"), inv_id, params, request_id=req.request_id)
-            approval_id = b["approval_id"]
-        job, _ = ctx.jobs.submit("ai.compare", {"investigation_id": inv_id, "targets": targets, "mode": mode, "budget": budget,
-                                                "approval_id": approval_id},
-                                 investigation_id=inv_id, timeout_s=sum(svc.job_timeout(pl.provider) for pl in plans),
-                                 actor="user", request_id=req.request_id)
-        return accepted(job, {"targets": [svc.estimate(pl) for pl in plans]})
 
     def analysis_get(req):
         return svc.get_analysis(req.params["id"])
@@ -158,13 +107,12 @@ def register(router, ctx, svc):
         limit, offset = page_params(req)
         kind = req.arg("kind")
         if kind is not None and kind not in KINDS:
-            raise ValidationFailed("unknown kind", [{"path": "$.kind", "code": "enum", "message": "ai.explain, ai.chat or ai.compare"}])
+            raise ValidationFailed("unknown kind", [{"path": "$.kind", "code": "enum", "message": "ai.explain, ai.chat or ai.compare (legacy)"}])
         items, total = svc.list_analyses(investigation_id=req.arg("investigation_id"), kind=kind, limit=limit, offset=offset)
         return paged(items, limit, offset, total)
 
     router.post("/analysis/estimate", estimate, name="ai.analysis.estimate", schema=schemas.ESTIMATE)
     router.post("/analysis/explain", explain, name="ai.analysis.explain", schema=schemas.EXPLAIN)
-    router.post("/analysis/compare-models", compare, name="ai.analysis.compare", schema=schemas.COMPARE)
     router.get("/analysis", analysis_list, name="ai.analysis.list")
     router.get("/analysis/:id", analysis_get, name="ai.analysis.get")
 
@@ -176,21 +124,22 @@ def register(router, ctx, svc):
         b = req.body
         p, model = svc.provider_for_use(b["provider_id"], b.get("model"))
         mode, budget = b.get("mode") or "quick", est.normalize_budget(b.get("budget"))
+        reasoning = est.normalize_reasoning(b.get("reasoning"))
         svc.check_reachable(p)
         history_ids = svc.current_history_ids(inv_id)
-        plan = svc.plan("chat", inv_id, p, model, mode, budget, message=b["message"], history_ids=history_ids)
+        plan = svc.plan("chat", inv_id, p, model, mode, budget, message=b["message"], history_ids=history_ids, reasoning=reasoning)
         if plan.budget_error:
             raise budget_error(plan.budget_error)
         approval_id = None
         if p["locality"] == "cloud":
-            params = svc.canonical_params("chat", p["id"], model, mode, budget, b["message"])
+            params = svc.canonical_params("chat", p["id"], model, mode, budget, b["message"], reasoning)
             svc.consume_cloud_approval(b.get("approval_id"), inv_id, params, request_id=req.request_id)
             approval_id = b["approval_id"]
         estimate_ = svc.estimate(plan)
         mid = svc.add_user_message(inv_id, b["message"], p["id"], model)
         try:
             job, _ = ctx.jobs.submit("ai.chat", {"investigation_id": inv_id, "provider_id": p["id"], "model": model, "mode": mode,
-                                                 "budget": budget, "message": b["message"], "message_id": mid,
+                                                 "budget": budget, "message": b["message"], "message_id": mid, "reasoning": reasoning,
                                                  "history_ids": history_ids, "approval_id": approval_id},
                                      investigation_id=inv_id, timeout_s=svc.job_timeout(p), actor="user", request_id=req.request_id)
         except ApiError as e:

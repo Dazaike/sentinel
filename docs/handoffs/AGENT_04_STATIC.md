@@ -1,6 +1,6 @@
 # Agent 4 — Static analysis handoff
 
-Branch `agent/04-static`, worktree `C:/Users/user/sentinel-wt/a04`, base = Wave 1 base (`53b9587`).
+Branch `agent/04-static`, worktree `<worktrees>/a04`, base = Wave 1 base (`53b9587`).
 Interface doc: `docs/api/static.md`.
 
 ## Scope completed

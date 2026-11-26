@@ -703,29 +703,26 @@ class NoFallbackAndBudgetTests(unittest.TestCase):
                 self.assertIn(job["state"], ("failed", "blocked"), job)
                 self.assertEqual([(s.host, s.ip) for s in t.sent], [("127.0.0.1", "127.0.0.1")])  # one attempt, local only
 
-    def test_ok_compare_cloud_calls_within_approved_attempts(self):
-        for name, responses, per_host in (("invalid_json", [completion("not json at all")] * 8, 2),
+    def test_ok_cloud_calls_within_approved_attempts(self):
+        for name, responses, expected in (("invalid_json", [completion("not json at all")] * 8, 2),
                                           ("rate_limited", [(429, {}, b"{}")] * 8, 1)):
             t = FakeTransport(responses)
             with self.subTest(case=name), self._env(t) as env:
                 env.ctx.settings.set("network.outbound_enabled", True)
                 p1 = _add_provider(env, endpoint=CLOUD, api_key=AI_KEY, name="c1")
-                p2 = _add_provider(env, endpoint=CLOUD2, api_key=AI_KEY, name="c2")
                 inv = _investigate(env)
-                targets = [{"provider_id": p1["id"]}, {"provider_id": p2["id"]}]
-                r = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "operation": "compare", "targets": targets})
+                r = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "provider_id": p1["id"]})
                 self.assertEqual(r.status, 200, r.body)
                 apv = env.client.post("/approvals", r.json()["estimate"]["approval_request"]).json()["approval"]
                 max_attempts = apv["binding"]["budget"]["max_attempts"]
-                r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "targets": targets,
-                                                                  "approval_id": apv["id"]})
+                r = env.client.post("/analysis/explain", {"investigation_id": inv["id"], "provider_id": p1["id"],
+                                                           "approval_id": apv["id"]})
                 self.assertEqual(r.status, 202, r.body)
                 _wait(env, r.json()["job"]["id"], timeout=30)
                 hosts = [s.host for s in t.sent]
-                self.assertEqual(sorted(set(hosts)), ["api.cloud.test", "api2.cloud.test"])
-                for h in set(hosts):
-                    self.assertLessEqual(hosts.count(h), max_attempts)
-                    self.assertEqual(hosts.count(h), per_host)
+                self.assertEqual(set(hosts), {"api.cloud.test"})
+                self.assertLessEqual(len(hosts), max_attempts)
+                self.assertEqual(len(hosts), expected)
 
     def test_ok_cloud_job_refuses_to_run_twice_on_one_approval(self):
         t = FakeTransport()
@@ -852,7 +849,9 @@ class IdleEgressTests(unittest.TestCase):
            "ftplib", "smtplib", "telnetlib", "xmlrpc", "asyncio", "poplib", "imaplib", "webbrowser")
     PROC = ("subprocess", "multiprocessing", "pty")
     ALLOWED = {"sentinel/foundation/outbound.py": {"socket", "http.client", "ssl"},
-               "sentinel/staticanalysis/runner.py": {"subprocess"}}
+               "sentinel/staticanalysis/runner.py": {"subprocess"},
+               "sentinel/sandbox/host.py": {"subprocess"},
+               "sentinel/agent/service.py": {"subprocess"}}
 
     def test_ok_network_and_process_primitives_only_in_sanctioned_modules(self):
         found = []

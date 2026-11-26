@@ -13,7 +13,7 @@ validators were checked against responses captured from `AppEnv(packages=DEFAULT
 | `ui/src/lib/v1/client.ts` | `V1Client` (`get`/`post`/`raw`), `v1()` app-wide instance, `readToken()` (meta `sentinel-token`), `buildUrl`. Sends `X-Token`. Refuses any URL that carries a token-like query parameter or the token value (`token_in_url_refused`); nothing is sent. |
 | `ui/src/lib/v1/errors.ts` | `V1Error {code, message, status, requestId, details, reason}`, `parseErrorEnvelope`, `toV1Error`, `fieldErrors` (422 `details.errors`), `describeError`. `describeError` turns `approval_invalid` reasons, rules 409 reasons (`not_open`, `proposal_expired`, `stale_preview`, `rule_revision_changed`, `duplicate_exception`, `not_active`, `unknown_rule`) and AI 402 reasons (`insufficient_budget`, `price_unknown`) into next steps. Client-side codes: `network_error`, `http_error`, `invalid_response`, `aborted`, `token_in_url_refused`, `approval_boundary`. |
 | `ui/src/lib/v1/validate.ts` | Small runtime validator. Objects keep only declared keys, so new backend fields are ignored. Renamed or mistyped fields and unknown enum values become `invalid_response` with the JSON path. |
-| `ui/src/lib/v1/types.ts` | Runtime checks plus inferred TS types for every foundation, AI, intel, rules and static shape. `analysisResult()` validates `analysis.result` per kind (Verdict, ChatAnswer, CompareSummary). |
+| `ui/src/lib/v1/types.ts` | Runtime checks plus inferred TS types for every foundation, AI, intel, rules and static shape. `analysisResult()` validates `analysis.result` per kind (Verdict, ChatAnswer; legacy `ai.compare` rows load but are not interpreted). |
 | `ui/src/lib/v1/api.ts` | One typed function per endpoint (§3). |
 | `ui/src/lib/v1/sse.ts`, `jobs.ts` | Fetch-streaming SSE parser and `followJob`: `X-Token` + `Last-Event-ID`; falls back to `?after=` polling on a 429 stream cap, a non-SSE answer or dropped streams; seq de-dup; final `GET /jobs/:id`. |
 | `ui/src/lib/v1/approvals.ts` | The approval boundary (§4). |
@@ -24,9 +24,22 @@ validators were checked against responses captured from `AppEnv(packages=DEFAULT
 
 ## 2. Screens
 
-The nav has Investigations, Sandbox lab, Baselines & watchlists, Health & storage, Audit log and Settings below
-Exclusions. These use the full width; the live Inspector is hidden there. Existing views and the Inspector are
-unchanged apart from the Explain buttons.
+The nav is grouped (This PC live, Scans, Investigate, Maintain); each item explains itself on hover. The Investigations,
+Sandbox lab, Baselines & watchlists, Health & storage, Audit log and Settings screens use the full width; the live
+Inspector is hidden there. Cross-screen navigation goes through `useAppNav()` (`features/shared/nav.tsx`, provided by
+`App`): `go`, `openInvestigation`, `openSandbox(artifactId?)`, `openScan(module, line?)`, `newInvestigation(initial?)`.
+
+### Header, Overview and Scans (shell)
+- The header states in words what is going on: Status (high/medium count, or "No scans run yet"), Live monitor, Antivirus,
+  Access (administrator or standard user), each with a hover explanation, plus **New investigation**.
+- **Overview** opens with a status sentence and one primary scan button, then the live counters, four "Investigate" tiles (ask,
+  folder, file, sandbox) and **Needs review**. A review item expands in place (`components/LineDetail.tsx`): what the rules
+  said, the fields of the process/connection or the text of the finding, every file/hash/address found inside it
+  (`lib/entities.ts`, pure text matching), and buttons: Investigate, open in its own screen, Ask about it, Exclude.
+- **Scans**: every line of a text scan (and every row of a table scan) opens the same detail view. File paths get
+  *Investigate file* (`POST /artifacts` then an `artifact` investigation) and *Run in sandbox*; hashes and addresses get
+  *Look for it* / *What uses this?* (prefilled "Ask about anything" investigation); *Investigate this line* posts a `finding`
+  target for any line, graded or not. Opening a finding from the Overview scrolls to and expands its line.
 
 ### Explain entry points
 Explain buttons sit on Inspector processes and connections, on scan-module finding rows, and on flagged table rows in
@@ -53,7 +66,7 @@ Research, Static & deep, Behavior, Timeline, Graph, Rules, History, Replay & exp
   - `aiContextDigest` recomputes the analysis's mode digest from the loaded evidence, exactly like `ContextBuilder.build`: current non-`ai.*`/`deep.*` rows, observation-first then `(created_at, id)`, capped at 15 (quick) or 40 (deep), then sha256 of canonical sorted `[[id, digest]]`.
   - The result is compared with `analysis.evidence_digest`; a test checks this against the captured real analysis.
 - Evidence completeness: which evidence families exist and counts per trust class. No percentage.
-- Ask the AI panel with three tabs: Explain, Ask about the evidence (chat), Compare models.
+- Ask the AI panel with two tabs: Explain and Ask (evidence-scoped chat). `initialQuestion` opens Ask prefilled (used by recommendation buttons).
 - Jobs list from `GET /jobs?investigation_id=`.
 
 **Evidence**
@@ -69,14 +82,12 @@ Research, Static & deep, Behavior, Timeline, Graph, Rules, History, Replay & exp
 - Raw JSON is escaped and capped. Cards render 50 at a time.
 
 **AI operations** share one flow (`RunFlow`):
-1. Local-only by default. Pick provider, model and depth.
-2. Token and cost budget. Missing fields are omitted; the server normalizes them to null.
-3. **Estimate** calls `POST /analysis/estimate` with `operation` set to:
-   - `explain`
-   - `chat` + `message`
-   - `compare` + `targets` (no `provider_id`)
+1. Pick provider (all enabled ones, local first, with a locality tag), model, depth and **Reasoning** (Off default, Low, Medium, High, Extra high, Max: slower and costlier, may help hard cases).
+2. **Advanced: limits** (collapsed): token and cost budget. Missing fields are omitted; the server normalizes them to null.
+3. **Estimate** calls `POST /analysis/estimate` with `operation` set to `explain` or `chat` + `message`, plus `reasoning`.
 4. The estimate shows:
-   - locality (local, cloud or mixed)
+   - locality (local or cloud)
+   - the reasoning level and the output-token allowance it adds
    - tokens per attempt and the worst case
    - cost (`unknown` when `price_known` is false), with the worst case
    - time, or `unknown (seconds_basis)`
@@ -84,21 +95,17 @@ Research, Static & deep, Behavior, Timeline, Graph, Rules, History, Replay & exp
    - `unavailable_fields`
    - the exact `transfer_preview`: digest, redacted flag, fields sent and redacted, verbatim text with placeholders marked, truncation note
 5. Blocked, with the reason shown, when the server says `available:false` or `budget.ok:false`, when a non-local run lacks `approval_request` or `transfer_preview`, or when the run would exceed the client budget.
-6. Local runs (or cache hits): **Run locally** / **Use cached result**, with no approval.
-7. Cloud runs: **Review and send…** opens a dialog with the estimate, the full preview and the raw approval request, plus an acknowledgement checkbox. On confirm:
+6. **Run** sits next to **Estimate**: it estimates first when there is no current valid estimate (younger than 5 minutes, same inputs), then starts a local run (or cache hit, label "Use cached result") immediately, or opens the review dialog for cloud runs (label "Review and send…"). Nothing cloud is ever sent without that dialog.
+7. The cloud dialog shows the estimate, the full preview and the raw approval request, plus an acknowledgement checkbox. On confirm:
    - `POST /approvals` with **`estimate.approval_request` verbatim**.
-   - Then explain, chat or compare with provider, model, mode, budget (and message or targets) taken from that request's `params`, plus `approval_id`.
+   - Then explain or chat with provider, model, mode, reasoning, budget (and message) taken from that request's `params`, plus `approval_id`.
 8. The job is followed with cancel. Retry needs a new estimate (and, for cloud, a new approval) and must fit the remaining budget. Estimates expire after 5 minutes or on any input change.
 
-**Chat:** `GET /investigations/:id/chat`; `POST /investigations/:id/chat {message, provider_id, model?, mode?, budget?, approval_id?}`.
+Every analysis and chat answer carries a collapsible **Model reasoning** section (`analysis.reasoning`): untrusted model output as escaped text, or "Not provided by this model" / "Ignored by this provider" / "Reasoning was off". The metadata shows the level used.
+
+**Chat:** `GET /investigations/:id/chat`; `POST /investigations/:id/chat {message, provider_id, model?, mode?, reasoning?, budget?, approval_id?}`.
 User text is plain text. An assistant `answer` is shown only if it validates as `{answer, evidence_refs, unknowns}`.
 Evidence refs link to evidence cards, unknowns are listed, and failed or invalid answers say so.
-
-**Compare:** pick 2–4 models (per-provider model choice); a per-target estimate table; then
-`POST /analysis/compare-models {investigation_id, targets, mode, budget?, approval_id?}`. Each model's analysis is
-shown in its own column with verdict, confidence, summary and recommendation kinds. Below come the `disagreements`
-values per model and the `failed` targets, plus the agreement tag and the server note. Nothing is averaged. The latest
-comparison loads from the `ai.compare` analysis.
 
 **Research (intel)**
 1. Indicators are extracted from evidence: 64-hex sha256, public IPs, host names, and intel `indicator` objects. Private addresses, paths and user data are never offered.
@@ -209,8 +216,8 @@ comparison loads from the `ai.compare` analysis.
 | `getFeatures`, `getSettings`, `setSetting` | `/features`, `/settings` | `features`, `settings`, `settingSet` | real, captured |
 | investigations, evidence, jobs, audit, artifacts | foundation routes | see types | real, captured |
 | `listProviders`, `saveProvider`, `deleteProvider`, `testProvider`, `discoverModels` (POST), `getProviderModels` (GET) | `/providers…` | `items(aiProvider)`, `aiProvider`, `{id, deleted}`, `accepted`, `providerModels` | real, captured; `/models` per QA-24 (lead decision, AI owner fix round 1), not captured |
-| `estimateAnalysis` | `POST /analysis/estimate` | `{estimate}` (incl. compare `targets`) | real, captured (local, cloud, chat, compare) |
-| `explain`, `postChat`, `listChat`, `compareModels` | explain/chat/compare | `accepted`, `chatAccepted`, `paged(chatMessage)` | real, captured |
+| `estimateAnalysis` | `POST /analysis/estimate` | `{estimate}` (incl. `reasoning`) | real, captured (local, cloud, chat; the captured set predates `reasoning`, which defaults to off) |
+| `explain`, `postChat`, `listChat` | explain/chat | `accepted`, `chatAccepted`, `paged(chatMessage)` | real, captured |
 | `getAnalysis`, `listAnalyses`, `getUsage` | `/analysis/:id`, `/analysis`, `/usage` | `analysis`, `paged(analysis)`, `usage` | real, captured |
 | `listIntelProviders`, `configureIntelProvider` | `/intelligence/providers…` | `items(intelProvider)`, `intelProvider` | real, captured |
 | `startResearch`, `getResearch`, `getIntelSource` | `/analysis/research…`, `/intelligence/sources/:id` | `researchAccepted`, `research`, `intelSource` | real, captured (incl. 403 preview) |

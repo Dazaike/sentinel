@@ -227,10 +227,13 @@ All under `/api/v1`. Lists accept `?limit=&offset=` and return `{"items": [...],
 | `GET /artifacts?sha256=` | | list of Artifact |
 | `GET /artifacts/:id` | | Artifact |
 | `POST /artifacts/:id/revalidate` | `{}` | Artifact, or 409 `artifact_changed` |
+| `POST /artifacts/upload?name=` | raw bytes, `Content-Type: application/octet-stream` (max 256 MiB, `Content-Length` required, no chunking) | 201 Artifact. The bytes are streamed to `<data_dir>/uploads/<sha256[:16]>/<sanitized name>` and registered; the same bytes and name return the same artifact. Exists because browsers cannot reveal a dropped file's real path. 415 for a non-octet-stream type, 400 for an empty body, 413 over the cap. Router option `raw=True` skips JSON parsing; the handler calls `Request.stream_body(fp)`. |
 
 Investigation targets: `{"type":"process","pid":4242,"start"?:"<creation time>"}`,
 `{"type":"connection","pid":4242,"proto"?,"la"?,"lp"?,"ra"?,"rp"?}`, `{"type":"finding","module":"persistence","key":"<flag text or table row key>"}`,
-`{"type":"artifact","artifact_id":"art_..."}`. 404 if the target is not in the current live snapshot / last module result;
+`{"type":"artifact","artifact_id":"art_..."}`. A `finding` key may also be **any line of a text module's output** (compared after
+stripping whitespace); the snapshot then carries `record.line = {line, section, before[], after[]}` (3 lines of context each side),
+`rule_severity.level -1` and a limitation saying the line is not graded. 404 if the target is not in the current live snapshot / last module result;
 503 `feature_unavailable` if no legacy monitor is attached; 409 `artifact_changed` for a changed artifact.
 
 Investigation example (`POST /investigations {"target":{"type":"process","pid":4242}}`):

@@ -61,8 +61,11 @@ export class V1Client {
     const url = buildUrl(this.base, path, opts.query)
     this.assertNoTokenInUrl(url)
     const headers: Record<string, string> = { "X-Token": this.token, Accept: "application/json", ...opts.headers }
-    let body: string | undefined
-    if (method === "POST") {
+    let body: string | Blob | undefined
+    if (method === "POST" && opts.body instanceof Blob) {
+      headers["Content-Type"] = "application/octet-stream"
+      body = opts.body
+    } else if (method === "POST") {
       headers["Content-Type"] = "application/json"
       body = JSON.stringify(opts.body ?? {})
     }
@@ -105,6 +108,11 @@ export class V1Client {
 
   async post<T>(path: string, body: unknown, check: Check<T>, opts: RequestOpts = {}): Promise<T> {
     return this.handle(await this.raw("POST", path, { ...opts, body }), check)
+  }
+
+  /** Binary upload (`application/octet-stream`); the server streams it to disk. Used for drag-and-drop files. */
+  async upload<T>(path: string, file: Blob, check: Check<T>, opts: RequestOpts = {}): Promise<T> {
+    return this.handle(await this.raw("POST", path, { ...opts, body: file }), check)
   }
 }
 

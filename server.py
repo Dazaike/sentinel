@@ -688,6 +688,12 @@ def start_v1():
         print(f"Sentinel v1 API unavailable: {type(e).__name__}: {e}", flush=True)
 
 
+def mcp_selftest(tool, args):
+    """Drive a real stdio MCP server end to end (Settings -> MCP server -> Test). Called by the v1 ``mcp.test`` job."""
+    from sentinel_mcp.selftest import run
+    return run(PORT, TOKEN, tool, args)
+
+
 def v1_dispatch(h):
     """Route /api/v1 paths to the v1 app, which does its own Host/Origin/token checks. True if handled."""
     p = urlparse(h.path).path
@@ -907,6 +913,12 @@ if __name__ == "__main__":
     load_results()
     load_exclusions()
     start_v1()
+    if V1 is not None:
+        try:
+            from sentinel_mcp.supervisor import start_supervisor
+            start_supervisor(V1, PORT, TOKEN, ROOT)
+        except Exception as e:  # the MCP HTTP transport is optional; Sentinel itself is unaffected
+            print(f"MCP supervisor unavailable: {type(e).__name__}: {e}", flush=True)
     httpd = serve()
     for fn in (live_loop, sig_loop, status_loop):
         threading.Thread(target=fn, daemon=True).start()

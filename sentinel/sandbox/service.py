@@ -1,13 +1,15 @@
 """Sandbox sessions: fail-closed preflight, persisted state machine, approval binders, scoped stop, telemetry
-collection, reports, restart reconciliation and approved cleanup.
+collection, reports, restart reconciliation, approved cleanup and approved setup steps.
 
-Execution is refused before any backend call unless ``safety.execution_block_reason`` returns ``None`` *and* the
-foundation action ``sandbox.start`` is enabled. In this release neither holds, so production sessions never leave
-``blocked``. Every state change is an atomic compare-and-set on ``sandbox_sessions.state`` plus an append-only row in
+Execution is refused before any backend call unless the LIVE readiness gate passes: the backend's readiness steps (installed,
+engine running, dedicated box read back and matching the locked-down settings), the user's shared-kernel acknowledgement
+and the foundation action ``sandbox.start``. The gate is recomputed at preflight, session creation, approval and start.
+Every state change is an atomic compare-and-set on ``sandbox_sessions.state`` plus an append-only row in
 ``sandbox_transitions``.
 """
 import logging
 import threading
+import time
 from datetime import timedelta
 
 from sentinel.foundation.errors import ApiError, ArtifactChanged, Conflict, FeatureUnavailable, NotFound, ValidationFailed
@@ -15,7 +17,7 @@ from sentinel.foundation.policy import Binding
 from sentinel.foundation.util import SCHEMA_VERSION, digest, dumps, iso, loads, new_id
 
 from . import safety
-from .backends import BACKEND_CHECKS, CHECK_STATUSES, production_backends
+from .backends import BACKEND_CHECKS, CHECK_STATUSES, BackendError, production_backends
 from .report import build as build_report
 from .telemetry import CATEGORIES, MAX_EVENTS_PER_COLLECT, normalize
 
@@ -44,7 +46,7 @@ TRANSITIONS = {
     "cleaned": set(),
 }
 PREFLIGHT_CHECKS = ("backend_health", "dedicated_session", "artifact_identity", "network_denial", "host_secrets_isolation",
-                    "least_privilege", "host_mappings", "resource_limits", "collector_readiness", "containment_verification")
+                    "least_privilege", "host_mappings", "resource_limits", "collector_readiness", "execution_gate")
 SESSION_ID = r"^sbx_[0-9a-f]{28}$"
 TARGET_SCHEMA = {"type": "object", "required": ["session_id"], "additionalProperties": False,
                  "properties": {"session_id": {"type": "string", "pattern": SESSION_ID}}}
@@ -54,6 +56,12 @@ START_PARAMS_SCHEMA = {"type": "object", "required": ["duration_s", "timeout_beh
 CLEANUP_PARAMS_SCHEMA = {"type": "object", "required": ["preserve_events"], "additionalProperties": False,
                          "properties": {"preserve_events": {"type": "boolean"}}}
 MAX_GAPS_IN_REPORT = 200
+ID = r"^[a-z_]{1,40}$"
+SETUP_STEPS = ("start_services", "prepare_box")
+SETUP_TARGET_SCHEMA = {"type": "object", "required": ["backend_id", "step"], "additionalProperties": False,
+                       "properties": {"backend_id": {"type": "string", "pattern": ID},
+                                      "step": {"type": "string", "enum": list(SETUP_STEPS)}}}
+SETUP_PARAMS_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {}}
 
 
 def _session_id(target):
@@ -65,8 +73,9 @@ def _session_id(target):
 class SandboxService:
     def __init__(self, ctx, backends=None):
         self.ctx, self.db, self.clock = ctx, ctx.db, ctx.clock
-        self.backends = {b.id: b for b in (production_backends() if backends is None else backends)}
+        self.backends = {b.id: b for b in (production_backends(data_dir=ctx.config.data_dir) if backends is None else backends)}
         self._lock = threading.RLock()
+        self._gate_cache = {}
         self.watchdog_interval_s = 1.0  # None disables the timeout watchdog thread (timeouts are then enforced on reads)
         self._wd, self._wd_lock, self._shutdown = None, threading.Lock(), threading.Event()
 
@@ -78,20 +87,45 @@ class SandboxService:
             raise NotFound("sandbox backend")
         return b
 
-    def execution_reason(self, b):
-        """Why ``b`` may not execute now (None = allowed): code-level containment gate, then the action policy."""
+    def acknowledged(self):
+        return self.ctx.settings.get(safety.ACK_SETTING) is True
+
+    def gate(self, b, *, fresh=False):
+        """Live readiness of ``b``: ``{"ready", "reason", "fix", "steps"}``. ``fresh`` drops every cached read first.
+
+        A slow backend's readiness steps are reused for a few seconds; the acknowledgement and the action policy are
+        always evaluated now."""
         if b is None:
-            return "the session's backend is not available"
-        reason = safety.execution_block_reason(b)
-        if reason:
-            return reason
+            return {"ready": False, "reason": "the session's backend is not available", "fix": None, "steps": []}
+        ttl = float(getattr(b, "readiness_cache_s", 0) or 0)
+        ack = self.acknowledged()
+        hit = self._gate_cache.get(b.id)
+        if ttl and not fresh and hit and hit[1] == ack and time.monotonic() - hit[0] < ttl:
+            steps = [dict(s) for s in hit[2]]
+        else:
+            if fresh:
+                b.invalidate()
+            try:
+                steps = safety.readiness_steps(b, acknowledged=ack)
+            except Exception as e:  # noqa: BLE001 - a broken readiness check blocks, it never crashes the route
+                log.warning("sandbox backend %s readiness failed: %s", b.id, type(e).__name__)
+                steps = [safety.step("readiness", "Readiness check", "fail", f"the readiness check failed ({type(e).__name__})")]
+            if ttl:
+                self._gate_cache[b.id] = (time.monotonic(), ack, [dict(s) for s in steps])
         spec = self.ctx.policy.get("sandbox.start")
         if spec.locked or not spec.enabled:
-            return spec.reason or "the sandbox.start action is disabled by policy"
-        return None
+            steps.append(safety.step("policy", "Running is allowed", "fail",
+                                     spec.reason or "the sandbox.start action is disabled by policy"))
+        blocker = safety.first_blocker(steps)
+        return {"ready": blocker is None, "reason": blocker["detail"] if blocker else None,
+                "fix": blocker["fix"] if blocker else None, "steps": steps}
+
+    def execution_reason(self, b, *, fresh=False):
+        """Why ``b`` may not execute now (None = allowed)."""
+        return self.gate(b, fresh=fresh)["reason"]
 
     def execution_available(self):
-        return any(self.execution_reason(b) is None for b in self.backends.values())
+        return any(self.gate(b)["ready"] for b in self.backends.values())
 
     def _config(self, b):
         return {"policy_version": POLICY_VERSION, "backend": b.id, "network": safety.NETWORK_POLICY,
@@ -106,11 +140,14 @@ class SandboxService:
                 log.warning("sandbox backend %s inspection failed: %s", b.id, type(e).__name__)
                 info = {"installed": False, "version": None, "limitations": [], "details": {},
                         "checks": [{"id": "inspect", "status": "unknown", "detail": f"detection failed ({type(e).__name__})"}]}
-            gate = safety.execution_block_reason(b)
-            reason = self.execution_reason(b)
-            status = "unavailable" if not info["installed"] else ("verified" if gate is None else "detected_unverified")
+            g = self.gate(b)
+            supported = getattr(type(b), "supports_execution", False) is True
+            failing = [s["id"] for s in g["steps"] if s["status"] != "pass"]
+            status = ("unavailable" if not info["installed"] else "not_supported" if not supported
+                      else "ready" if g["ready"] else "disabled" if failing == ["policy"] else "needs_setup")
             items.append({"id": b.id, "name": b.name, "installed": bool(info["installed"]), "version": info["version"],
-                          "status": status, "execution_enabled": reason is None, "execution_blocker": reason,
+                          "status": status, "execution_enabled": g["ready"], "execution_blocker": g["reason"],
+                          "execution_fix": g["fix"], "readiness": {"ready": g["ready"], "steps": g["steps"]},
                           "isolation_model": b.isolation_model, "production": bool(b.production),
                           "network_policy": safety.NETWORK_POLICY, "coverage": b.coverage(),
                           "checks": info["checks"], "details": info.get("details") or {},
@@ -121,14 +158,20 @@ class SandboxService:
         rows = self.db.query("SELECT state, COUNT(*) AS n FROM sandbox_sessions GROUP BY state")
         by_state = {s: 0 for s in STATES}
         by_state.update({r["state"]: r["n"] for r in rows})
-        available = self.execution_available()
+        gates = {b.id: self.gate(b) for b in self.backends.values()}
+        available = any(g["ready"] for g in gates.values())
+        primary = next((b for b in self.backends.values() if getattr(type(b), "supports_execution", False) is True), None)
+        pg = gates[primary.id] if primary else None
+        blocked = next((g for g in gates.values() if not g["ready"]), None)
         return {"schema_version": SCHEMA_VERSION,
-                "execution": {"available": available, "reason": "" if available else safety.EXECUTION_BLOCKER},
-                "containment_verified": safety.CONTAINMENT_VERIFIED is True,
-                "release_blockers": [] if available else list(safety.RELEASE_BLOCKERS),
+                "execution": {"available": available, "reason": "" if available else (blocked["reason"] if blocked else ""),
+                              "fix": None if available or not blocked else blocked["fix"]},
+                "setup": None if primary is None else {"backend_id": primary.id, "name": primary.name, "ready": pg["ready"],
+                                                       "steps": pg["steps"], "setup_steps": list(primary.setup_steps)},
                 "network_policy": safety.NETWORK_POLICY,
                 "simulated_internet": {"available": False, "reason": safety.SIMULATED_INTERNET_REASON},
                 "public_internet": {"available": False, "reason": "No public internet mode exists in this release."},
+                "limitations": list(safety.LIMITATIONS),
                 "limits": {"min_duration_s": MIN_DURATION_S, "max_duration_s": MAX_DURATION_S,
                            "preflight_ttl_s": PREFLIGHT_TTL_S, "timeout_behaviors": list(TIMEOUT_BEHAVIORS)},
                 "backends": sorted(self.backends),
@@ -137,16 +180,17 @@ class SandboxService:
 
     # ------------------------------------------------------------------ preflight
 
-    def _evaluate(self, b, artifact_id):
+    def _evaluate(self, b, artifact_id, *, fresh=True):
         checks = {}
         art = self.ctx.artifacts.get(artifact_id)  # 404 for unknown artifacts
         try:
             art = self.ctx.artifacts.revalidate(artifact_id)
-            checks["artifact_identity"] = ("pass", f"file re-hashed and matches registered SHA-256 {art['sha256']}")
+            checks["artifact_identity"] = ("pass", f"file re-hashed and matches registered SHA-256 {art['sha256']}", None)
         except ArtifactChanged as e:
             art = self.ctx.artifacts.get(artifact_id)
             checks["artifact_identity"] = ("fail", f"artifact no longer matches its registered identity "
-                                                   f"({e.details.get('reason', 'changed')})")
+                                                   f"({e.details.get('reason', 'changed')})", None)
+        g = self.gate(b, fresh=fresh)  # first: it drops the backend's cached reads, the checks below reuse the fresh read
         try:
             reported = b.containment_checks(art)
             config = self._config(b)
@@ -156,13 +200,15 @@ class SandboxService:
                       "backend_config": {"error": type(e).__name__}}
         for cid in BACKEND_CHECKS:
             v = reported.get(cid) if isinstance(reported, dict) else None
-            if isinstance(v, (tuple, list)) and len(v) == 2 and v[0] in CHECK_STATUSES:
-                checks[cid] = (v[0], str(v[1])[:500])
+            if isinstance(v, (tuple, list)) and len(v) in (2, 3) and v[0] in CHECK_STATUSES:
+                checks[cid] = (v[0], str(v[1])[:500], v[2] if len(v) == 3 else None)
             else:
-                checks[cid] = ("unknown", "the backend did not report this check; unknown blocks start")
-        reason = self.execution_reason(b)
-        checks["containment_verification"] = ("pass", "containment independently verified") if reason is None else ("fail", reason)
-        out = [{"id": c, "status": checks[c][0], "detail": checks[c][1], "critical": True} for c in PREFLIGHT_CHECKS]
+                checks[cid] = ("unknown", "the backend did not report this check; unknown blocks start", None)
+        checks["execution_gate"] = (("pass", "every readiness step passed: " + ", ".join(s["id"] for s in g["steps"]) if g["steps"]
+                                     else "the backend reports no readiness steps", None) if g["ready"]
+                                    else ("fail", g["reason"], g["fix"]))
+        out = [{"id": c, "status": checks[c][0], "detail": checks[c][1], "critical": True, "fix": checks[c][2]}
+               for c in PREFLIGHT_CHECKS]
         blockers = [f"{c['id']}: {c['detail']}" for c in out if c["status"] != "pass"]
         return {"artifact": art, "checks": out, "result": "blocked" if blockers else "ready", "blockers": blockers,
                 "config": config, "config_digest": digest(config), "artifact_ok": checks["artifact_identity"][0] == "pass"}
@@ -231,6 +277,8 @@ class SandboxService:
                        "Stop and timeout affect only this session's dedicated sandbox instance, never other processes."]
         if reason:
             limitations.insert(0, f"Execution unavailable: {reason}")
+        if b is not None and b.isolation_model == "shared_kernel":
+            limitations.append(safety.SHARED_KERNEL_NOTICE)
         out = {"schema_version": r["schema_version"], "id": r["id"], "state": r["state"], "state_reason": r["state_reason"],
                "backend_id": r["backend_id"], "preflight_id": r["preflight_id"], "artifact_id": r["artifact_id"],
                "artifact_sha256": r["artifact_sha256"], "config_digest": r["config_digest"],
@@ -323,7 +371,7 @@ class SandboxService:
             self.enforce_timeouts()
             s = self._row(sid)
             b = self.backends.get(s["backend_id"])
-            reason = self.execution_reason(b)
+            reason = self.execution_reason(b, fresh=True)  # live: re-read engine, box and settings right now
             if reason:  # fail closed before approvals, preflight or any backend call
                 self.ctx.audit.record("execution", "sandbox.start", outcome="rejected", actor=actor, target=sid,
                                       request_id=request_id, details={"reason": "execution_unavailable"})
@@ -332,13 +380,14 @@ class SandboxService:
             if pending:
                 raise Conflict("interrupted sessions must be reconciled or cleaned up before any new start",
                                details={"reason": "unreconciled_sessions", "sessions": pending})
+            self._single_instance_guard(b, sid)
             if s["state"] != "awaiting_approval":
                 raise Conflict(f"session is {s['state']}; only a session awaiting approval can start",
                                details={"reason": "invalid_state", "state": s["state"]})
             if not approval_id:
                 raise ApiError("approval_required", "starting a session needs a sandbox.start approval (POST /api/v1/approvals)",
                                details={"action": "sandbox.start"})
-            ev = self._evaluate(b, s["artifact_id"])
+            ev = self._evaluate(b, s["artifact_id"], fresh=False)  # the gate above just refreshed every cached read
             if not ev["artifact_ok"]:
                 self._block(sid, "awaiting_approval", "artifact_changed", ev["blockers"], actor)
                 raise ArtifactChanged(s["artifact_id"], "changed_since_preflight")
@@ -360,10 +409,11 @@ class SandboxService:
                 b.start(ref, ev["artifact"], self._spec(s), lambda max_bytes: self.ctx.artifacts.read_verified(aid, max_bytes))
             except Exception as e:  # noqa: BLE001
                 note = self._stop_quietly(b, ref)
-                self._transition(sid, "starting", "failed", f"start failed ({type(e).__name__}); {note}", actor,
+                why = self._why(e)
+                self._transition(sid, "starting", "failed", f"start failed ({why}); {note}", actor,
                                  ended_at=iso(self.clock.now()))
                 raise ApiError("upstream_error", "the sandbox backend failed to start the session", status=502,
-                               details={"reason": "start_failed"}) from None
+                               details={"reason": "start_failed", "why": why}) from None
             now = self.clock.now()
             self._transition(sid, "starting", "running", "started inside the dedicated instance", actor, started_at=iso(now),
                              deadline_at=iso(now + timedelta(seconds=s["duration_s"])))
@@ -376,6 +426,19 @@ class SandboxService:
                 "network": s["network"], "artifact_sha256": s["artifact_sha256"]}
 
     @staticmethod
+    def _why(e):
+        """Plain-language cause for a backend failure: the message of a ``BackendError``, else just the error type."""
+        return str(e)[:300] if isinstance(e, BackendError) else type(e).__name__
+
+    def _single_instance_guard(self, b, sid):
+        if getattr(b, "single_instance", False):
+            other = self.db.scalar("SELECT id FROM sandbox_sessions WHERE backend_id = ? AND id != ? AND state IN "
+                                   "('starting', 'running', 'stopping') LIMIT 1", (b.id, sid))
+            if other:
+                raise Conflict("another session is using the sandbox box; stop it first",
+                               details={"reason": "session_active", "session_id": other})
+
+    @staticmethod
     def _stop_quietly(b, ref):
         if ref is None:
             return "no instance to stop"
@@ -383,7 +446,64 @@ class SandboxService:
             b.stop(ref)
             return "dedicated instance stopped"
         except Exception as e:  # noqa: BLE001
-            return f"stop of dedicated instance not confirmed ({type(e).__name__})"
+            return f"stop of dedicated instance not confirmed ({SandboxService._why(e)})"
+
+    def collect_running(self):
+        """Poll the collector of every running session (watchdog tick): short-lived programs and files need frequent polls."""
+        for r in self.db.query("SELECT id FROM sandbox_sessions WHERE state = 'running'"):
+            with self._lock:
+                s = self._row(r["id"])
+                if s["state"] == "running":
+                    self._collect(s)
+
+    # ------------------------------------------------------------------ setup steps (user click + sandbox.setup approval)
+
+    def _setup_backend(self, target):
+        from sentinel.foundation.schema import ensure
+        ensure(target if isinstance(target, dict) else None, SETUP_TARGET_SCHEMA, "invalid approval target")
+        b = self.backend(target["backend_id"])
+        if target["step"] not in b.setup_steps:
+            raise FeatureUnavailable("sandbox.setup", f"{b.name} has no '{target['step']}' setup step")
+        return b, target["step"]
+
+    def _setup_guard(self, b, step):
+        if step == "prepare_box" and self.db.scalar("SELECT COUNT(*) FROM sandbox_sessions WHERE backend_id = ? AND state IN "
+                                                    "('starting', 'running', 'stopping')", (b.id,)):
+            raise Conflict("a session is running in the box; stop it before changing the box", details={"reason": "session_active"})
+
+    def bind_setup(self, ctx, target, params):
+        b, step = self._setup_backend(target)
+        self._setup_guard(b, step)
+        preview = b.setup_preview(step)
+        bound = {"backend_id": b.id, "step": step, "preview": preview}
+        return Binding(target_digest=digest(bound), scope=f"sandbox_setup:{b.id}", destination=f"sandbox_backend:{b.id}",
+                       preview={**bound, "backend_name": b.name,
+                                "warning": "Nothing from your files runs during setup. Only the listed changes are made."})
+
+    def setup(self, backend_id, step, approval_id, *, actor="user", request_id=None):
+        """Run one approved setup step. HTTP 200 with ``setup.ok`` false and a plain message when the step could not complete."""
+        with self._lock:
+            target = {"backend_id": backend_id, "step": step}
+            b, step = self._setup_backend(target)
+            if not approval_id:
+                raise ApiError("approval_required", "this setup step needs a sandbox.setup approval (POST /api/v1/approvals)",
+                               details={"action": "sandbox.setup"})
+            self._setup_guard(b, step)
+            self.ctx.approvals.consume(approval_id, action="sandbox.setup", target=target, params={}, request_id=request_id)
+            try:
+                res = b.setup(step)
+            except Exception as e:  # noqa: BLE001
+                res = {"ok": False, "needs_admin": False, "message": self._why(e) if isinstance(e, BackendError)
+                       else f"the setup step failed ({type(e).__name__})"}
+            self._gate_cache.pop(b.id, None)
+            b.invalidate()
+            self.ctx.audit.record("execution", f"sandbox.setup.{step}", outcome="ok" if res["ok"] else "failed", actor=actor,
+                                  target=b.id, request_id=request_id,
+                                  details={"step": step, "needs_admin": bool(res.get("needs_admin"))})
+            return {"schema_version": SCHEMA_VERSION,
+                    "setup": {"backend_id": b.id, "step": step, "ok": bool(res["ok"]), "message": str(res["message"])[:600],
+                              "needs_admin": bool(res.get("needs_admin"))},
+                    "status": self.status_view()}
 
     def stop(self, sid, *, actor="user", cause="user_request", request_id=None):
         """Stop this session's dedicated instance (tracked ``sandbox_ref`` from the database, never caller input)."""
@@ -408,11 +528,11 @@ class SandboxService:
                 b.stop(loads(s["sandbox_ref"]))
             except Exception as e:  # noqa: BLE001 - stay in 'stopping': never claim a stop that was not confirmed
                 self.db.execute("UPDATE sandbox_sessions SET state_reason = ?, updated_at = ? WHERE id = ? AND state = 'stopping'",
-                                (f"{cause}; stop not confirmed ({type(e).__name__})", iso(self.clock.now()), sid))
+                                (f"{cause}; stop not confirmed ({self._why(e)})", iso(self.clock.now()), sid))
                 self.ctx.audit.record("execution", "sandbox.stop", outcome="failed", actor=actor, target=sid,
                                       request_id=request_id, details={"cause": cause, "error": type(e).__name__})
                 raise ApiError("upstream_error", "the backend could not confirm that the dedicated session stopped; retry stop",
-                               status=502, details={"reason": "stop_unconfirmed"}) from None
+                               status=502, details={"reason": "stop_unconfirmed", "why": self._why(e)}) from None
             self._collect(self._row(sid))
             final = "timed_out" if cause == "timeout" else "stopped"
             self._transition(sid, "stopping", final, cause, actor, ended_at=iso(self.clock.now()))
@@ -476,6 +596,9 @@ class SandboxService:
             if st not in CLEANABLE:
                 raise Conflict(f"session is {st}; stop it before cleanup" if st in ACTIVE else f"session is {st}",
                                details={"reason": "invalid_state", "state": st})
+            b0 = self.backends.get(s["backend_id"])
+            if b0 is not None and s["sandbox_ref"]:
+                self._single_instance_guard(b0, sid)
             if not approval_id:
                 raise ApiError("approval_required", "cleanup needs a sandbox.cleanup approval (POST /api/v1/approvals)",
                                details={"action": "sandbox.cleanup"})
@@ -493,9 +616,10 @@ class SandboxService:
                         b.stop(ref)
                     b.cleanup(ref, bool(preserve_events))
             except Exception as e:  # noqa: BLE001
-                self._transition(sid, "cleanup_pending", "failed", f"cleanup failed ({type(e).__name__})", actor)
+                why = self._why(e)
+                self._transition(sid, "cleanup_pending", "failed", f"cleanup failed ({why})", actor)
                 raise ApiError("upstream_error", "the backend could not clean up the dedicated instance", status=502,
-                               details={"reason": "cleanup_failed"}) from None
+                               details={"reason": "cleanup_failed", "why": why}) from None
             if not preserve_events:
                 self.db.execute("DELETE FROM sandbox_events WHERE session_id = ?", (sid,))
             now = iso(self.clock.now())
@@ -509,7 +633,7 @@ class SandboxService:
         sid = _session_id(target)
         s = self._row(sid)
         b = self.backends.get(s["backend_id"])
-        reason = self.execution_reason(b)
+        reason = self.execution_reason(b, fresh=True)
         if reason:
             raise FeatureUnavailable("sandbox.execution", reason)
         if s["state"] != "awaiting_approval":
@@ -659,7 +783,8 @@ class SandboxService:
         except NotFound:
             art = None
         return build_report(self._out(s), art, events, self._gaps(s["id"], MAX_GAPS_IN_REPORT), self._coverage(s["backend_id"]),
-                            generated_at=iso(self.clock.now()))
+                            generated_at=iso(self.clock.now()),
+                            isolation_model=getattr(self.backends.get(s["backend_id"]), "isolation_model", None))
 
     def _finalize_report(self, s):
         """Store the immutable final report (and ``sandbox.report`` evidence when linked to an investigation)."""
@@ -711,6 +836,7 @@ class SandboxService:
             while not self._shutdown.wait(self.watchdog_interval_s or 1.0):
                 try:
                     self.enforce_timeouts(actor="watchdog")
+                    self.collect_running()
                 except Exception as e:  # noqa: BLE001
                     log.warning("sandbox watchdog error: %s", type(e).__name__)
                 with self._wd_lock:

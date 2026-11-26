@@ -36,7 +36,7 @@ test fixtures (`tests/history/`; `C:\Fixtures\…`, `203.0.113.0/24`, `*.example
 | `GET /baselines/:id/items` | `?limit&offset` | list of BaselineItem `{key, scope, label, attrs}` |
 | `POST /baselines/:id/approve` | `{approval_id}` | Baseline (`status: "approved"`); 403 `approval_required` (with `details.approval_request`) / `approval_invalid`; 409 if not a draft |
 | `POST /baselines/:id/compare` | `{window_days?, investigation_id?}` | Comparison `{added, removed, changed, not_rechecked, stale_exclusions, counts, sources, truncated, limitations, evidence_id?}` |
-| `POST /investigations/:id/replay` | `{mode:"rules"}` or `{mode:"ai", provider_id, model?, ai_mode?, budget?, approval_id?}` | 202 `{job, estimate, replay}` |
+| `POST /investigations/:id/replay` | `{mode:"rules"}` or `{mode:"ai", provider_id, model?, ai_mode?, reasoning?, budget?, approval_id?}` | 202 `{job, estimate, replay}` |
 | `GET /replays/:id` | | Replay (AI replays are finalized lazily when read after their job ends) |
 | `POST /investigations/:id/export` | `{format:"md"\|"json"\|"html", include_raw?:false, approval_id?}` | 200 `{id, filename, media_type, content, size, sha256, include_raw, redacted, created_at, limitations}` |
 | `GET /watchlists` | `?include_deleted=true&limit&offset` | list of Watchlist |

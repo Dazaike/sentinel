@@ -6230,75 +6230,113 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
        "status": "pass"
       },
       {
-       "detail": "SbieSvc service key not found",
+       "detail": "SbieSvc service key present",
        "id": "service_registered",
-       "status": "fail"
+       "status": "pass"
       },
       {
-       "detail": "SbieDrv driver key not found",
+       "detail": "SbieDrv driver key present",
        "id": "driver_registered",
-       "status": "fail"
+       "status": "pass"
       },
       {
-       "detail": "1.15.2.3 (file_version:SbieSvc.exe)",
+       "detail": "5.70.12.0 (file_version:SbieSvc.exe)",
        "id": "version_known",
        "status": "pass"
       },
       {
-       "detail": "not independently verified (release blocker RB-1)",
-       "id": "containment_verified",
+       "detail": "driver stopped, service stopped",
+       "id": "engine_running",
        "status": "fail"
       },
       {
-       "detail": "Sentinel cannot verify that a box has no network path",
-       "id": "network_denial_verified",
+       "detail": "the box can only be read while the engine is running",
+       "id": "box_ready",
        "status": "unknown"
-      },
-      {
-       "detail": "box read access to host files is not validated",
-       "id": "host_data_isolation_verified",
-       "status": "unknown"
-      },
-      {
-       "detail": "no Sentinel telemetry collector exists for Sandboxie",
-       "id": "collector_available",
-       "status": "fail"
-      },
-      {
-       "detail": "box provisioning/launch is not implemented in this release (RB-2)",
-       "id": "launch_implemented",
-       "status": "fail"
       }
      ],
      "coverage": {
       "enforcement": "none",
-      "file": "none",
+      "file": "partial",
       "module": "none",
       "network": "none",
-      "process": "none",
+      "process": "partial",
       "registry": "none"
      },
      "details": {
+      "box": "SentinelLab",
+      "elevated": false,
+      "engine": {
+       "driver": "stopped",
+       "service": "stopped"
+      },
       "install_dir_source": "registry:uninstall",
       "version_source": "file_version:SbieSvc.exe"
      },
-     "execution_blocker": "Sample execution is disabled in this release: no sandbox backend's containment has been independently verified (release blocker RB-1). Sentinel only detects sandbox backends and runs read-only preflight checks.",
+     "execution_blocker": "The Sandboxie engine is not running (driver: stopped, service: stopped). Starting it needs administrator rights.",
      "execution_enabled": false,
+     "execution_fix": {
+      "action": "start_services",
+      "label": "Start engine",
+      "needs_admin": true
+     },
      "id": "sandboxie_plus",
      "installed": true,
      "isolation_model": "shared_kernel",
      "limitations": [
-      "Sandboxie-Plus is not a virtual machine: sandboxed programs run on the host's shared kernel, so a kernel or driver exploit escapes the sandbox. Never treat it as VM-equivalent isolation.",
+      "Sandboxie-Plus is not a virtual machine. Sandboxed programs run on this PC's own Windows kernel (a shared kernel), so a kernel or driver exploit can escape the sandbox, and malware can detect Sandboxie. Sentinel locks the box down and checks its configuration, but that is not VM-grade isolation.",
       "Sandboxie is detectable by samples (injected SbieDll.dll, sandbox-specific objects); evasive samples may behave quietly.",
-      "By default a Sandboxie box can read most of the host file system and use the host network stack; Sentinel does not read, write or validate Sandboxie.ini, so box restrictions are unverified.",
-      "Sentinel has no telemetry collector for Sandboxie: process, file, registry, network and module activity would all be missing.",
-      "Detection is read-only (file existence, file version metadata, registry values). Sentinel never runs Sandboxie binaries and does not query whether the driver or service is currently running."
+      "Network access is blocked by Sandboxie rules and denied devices; blocked attempts cannot be observed. Sandboxie's WFP enforcement is a separate global option Sentinel does not change.",
+      "Only personal-data and credential folders are closed to the box; the rest of the PC stays readable. Sandboxie's privacy mode (read blocking everywhere) needs a supporter certificate.",
+      "Telemetry is limited to programs started (polled) and files created, changed or deleted in the box container. Registry, network and module activity are not observed, and short-lived programs or files between polls can be missed.",
+      "Starting Sandboxie's engine and editing the box need administrator rights. The sample itself never runs as administrator (DropAdminRights) and never gets Sentinel's environment variables."
      ],
      "name": "Sandboxie-Plus",
      "network_policy": "off",
      "production": true,
-     "status": "detected_unverified",
-     "version": "1.15.2.3"
+     "readiness": {
+      "ready": false,
+      "steps": [
+       {
+        "detail": "Sandboxie-Plus 5.70.12.0 was found.",
+        "fix": null,
+        "id": "installed",
+        "status": "pass",
+        "title": "Sandboxie-Plus is installed"
+       },
+       {
+        "detail": "The Sandboxie engine is not running (driver: stopped, service: stopped). Starting it needs administrator rights.",
+        "fix": {
+         "action": "start_services",
+         "label": "Start engine",
+         "needs_admin": true
+        },
+        "id": "engine_running",
+        "status": "fail",
+        "title": "The engine is running"
+       },
+       {
+        "detail": "The box can only be checked once the engine is running.",
+        "fix": null,
+        "id": "box_ready",
+        "status": "unknown",
+        "title": "The safe box is ready"
+       },
+       {
+        "detail": "Confirm that you understand Sandboxie shares this PC's kernel and is not a virtual machine.",
+        "fix": {
+         "action": "accept_limits",
+         "label": "I understand",
+         "needs_admin": false
+        },
+        "id": "limits_accepted",
+        "status": "fail",
+        "title": "You accept the limits"
+       }
+      ]
+     },
+     "status": "needs_setup",
+     "version": "5.70.12.0"
     },
     {
      "checks": [
@@ -6318,28 +6356,8 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
        "status": "unknown"
       },
       {
-       "detail": "not independently verified (release blocker RB-1)",
-       "id": "containment_verified",
-       "status": "fail"
-      },
-      {
-       "detail": "no .wsb with <Networking>Disable</Networking> is generated or verified",
-       "id": "network_denial_verified",
-       "status": "unknown"
-      },
-      {
-       "detail": "mapped folders are not generated or validated",
-       "id": "host_data_isolation_verified",
-       "status": "unknown"
-      },
-      {
-       "detail": "no in-guest telemetry collector exists",
-       "id": "collector_available",
-       "status": "fail"
-      },
-      {
-       "detail": ".wsb generation/launch is not implemented in this release (RB-2)",
-       "id": "launch_implemented",
+       "detail": "running files in Windows Sandbox is not supported yet (detection only)",
+       "id": "execution_supported",
        "status": "fail"
       }
      ],
@@ -6355,22 +6373,35 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
       "build": null,
       "edition": null
      },
-     "execution_blocker": "Sample execution is disabled in this release: no sandbox backend's containment has been independently verified (release blocker RB-1). Sentinel only detects sandbox backends and runs read-only preflight checks.",
+     "execution_blocker": "Running files in Windows Sandbox is not supported yet; it can only be detected.",
      "execution_enabled": false,
+     "execution_fix": null,
      "id": "windows_sandbox",
      "installed": true,
      "isolation_model": "hypervisor",
      "limitations": [
-      "Windows Sandbox is a lightweight Hyper-V virtual machine: a stronger boundary than Sandboxie, but its containment on this host is not independently verified.",
-      "Networking is enabled by default and folders can be mapped from the host; Sentinel does not generate or validate .wsb configuration files in this release.",
-      "Sentinel has no in-guest telemetry collector for Windows Sandbox; all behavioral categories would be missing.",
+      "Windows Sandbox is a lightweight Hyper-V virtual machine: a stronger boundary than Sandboxie. Running files in it is not supported yet; Sentinel only detects it.",
+      "Networking is enabled by default and folders can be mapped from the host; Sentinel does not generate or validate .wsb configuration files.",
+      "Sentinel has no in-guest telemetry collector for Windows Sandbox.",
       "Only one Windows Sandbox instance can run at a time and it is disposable; its contents are lost when it closes.",
       "Detection is read-only: WindowsSandbox.exe existence, its version metadata and Windows edition from the registry. Sentinel does not run DISM or query or change optional features."
      ],
      "name": "Windows Sandbox",
      "network_policy": "off",
      "production": true,
-     "status": "detected_unverified",
+     "readiness": {
+      "ready": false,
+      "steps": [
+       {
+        "detail": "Running files in Windows Sandbox is not supported yet; it can only be detected.",
+        "fix": null,
+        "id": "supported",
+        "status": "fail",
+        "title": "Running files is supported"
+       }
+      ]
+     },
+     "status": "not_supported",
      "version": "10.0.22621.1"
     }
    ],
@@ -7267,11 +7298,19 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
     "sandboxie_plus",
     "windows_sandbox"
    ],
-   "containment_verified": false,
    "execution": {
     "available": false,
-    "reason": "Sample execution is disabled in this release: no sandbox backend's containment has been independently verified (release blocker RB-1). Sentinel only detects sandbox backends and runs read-only preflight checks."
+    "fix": {
+     "action": "start_services",
+     "label": "Start engine",
+     "needs_admin": true
+    },
+    "reason": "The Sandboxie engine is not running (driver: stopped, service: stopped). Starting it needs administrator rights."
    },
+   "limitations": [
+    "Sandboxie-Plus is not a virtual machine. Sandboxed programs run on this PC's own Windows kernel (a shared kernel), so a kernel or driver exploit can escape the sandbox, and malware can detect Sandboxie. Sentinel locks the box down and checks its configuration, but that is not VM-grade isolation.",
+    "Telemetry is limited to programs started and files created, changed or deleted in the box. Registry changes, network attempts and loaded modules are not observed. Quiet is not clean."
+   ],
    "limits": {
     "max_duration_s": 600,
     "min_duration_s": 10,
@@ -7285,38 +7324,6 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
     "available": false,
     "reason": "No public internet mode exists in this release."
    },
-   "release_blockers": [
-    {
-     "detail": "sentinel.sandbox.safety.CONTAINMENT_VERIFIED is False. No backend has passed the independent verification procedure on this host.",
-     "id": "RB-1",
-     "title": "Containment not independently verified"
-    },
-    {
-     "detail": "Sandboxie-Plus box provisioning and Windows Sandbox .wsb generation/launch are not implemented. Both would change host configuration and must be designed and reviewed separately.",
-     "id": "RB-2",
-     "title": "No launch implementation for production backends"
-    },
-    {
-     "detail": "There is no ETW, driver or in-guest collector. Without one every behavioral category would be missing, so a session could not produce meaningful evidence.",
-     "id": "RB-3",
-     "title": "No telemetry collector for production backends"
-    },
-    {
-     "detail": "Sentinel cannot prove that a sandboxed sample has no network path (Sandboxie shares the host network stack; Windows Sandbox networking is on unless a .wsb disables it).",
-     "id": "RB-4",
-     "title": "Network denial not verified"
-    },
-    {
-     "detail": "Sandboxie boxes read most of the host file system by default; Windows Sandbox mapped folders expose host paths. No-access-to-credentials/documents is unverified.",
-     "id": "RB-5",
-     "title": "Host data exposure not verified"
-    },
-    {
-     "detail": "The foundation action policy ships sandbox.start disabled. It must stay disabled until RB-1..RB-5 are closed.",
-     "id": "RB-6",
-     "title": "Action policy keeps sandbox.start disabled"
-    }
-   ],
    "schema_version": 1,
    "sessions": {
     "active": 0,
@@ -7335,6 +7342,53 @@ export const contract2: Record<string, { status: number; body: unknown }> = {
      "timed_out": 0
     },
     "unreconciled": []
+   },
+   "setup": {
+    "backend_id": "sandboxie_plus",
+    "name": "Sandboxie-Plus",
+    "ready": false,
+    "setup_steps": [
+     "start_services",
+     "prepare_box"
+    ],
+    "steps": [
+     {
+      "detail": "Sandboxie-Plus 5.70.12.0 was found.",
+      "fix": null,
+      "id": "installed",
+      "status": "pass",
+      "title": "Sandboxie-Plus is installed"
+     },
+     {
+      "detail": "The Sandboxie engine is not running (driver: stopped, service: stopped). Starting it needs administrator rights.",
+      "fix": {
+       "action": "start_services",
+       "label": "Start engine",
+       "needs_admin": true
+      },
+      "id": "engine_running",
+      "status": "fail",
+      "title": "The engine is running"
+     },
+     {
+      "detail": "The box can only be checked once the engine is running.",
+      "fix": null,
+      "id": "box_ready",
+      "status": "unknown",
+      "title": "The safe box is ready"
+     },
+     {
+      "detail": "Confirm that you understand Sandboxie shares this PC's kernel and is not a virtual machine.",
+      "fix": {
+       "action": "accept_limits",
+       "label": "I understand",
+       "needs_admin": false
+      },
+      "id": "limits_accepted",
+      "status": "fail",
+      "title": "You accept the limits"
+     }
+    ]
    },
    "simulated_internet": {
     "available": false,

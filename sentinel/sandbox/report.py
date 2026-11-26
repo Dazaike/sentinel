@@ -11,8 +11,9 @@ INCOMPLETE_WARNING = ("Observation is incomplete. Sandbox telemetry covers only 
 QUIET_WARNING = ("Quiet is not clean: few or no observed actions can mean the sample detected the sandbox, waited longer than "
                  "the session, needed user interaction or network access, or acted in ways the collector cannot see.")
 ESCALATION_TEXT = ("Escalate to a dedicated, isolated virtual machine (Hyper-V VM or Windows Sandbox with networking disabled "
-                   "and no mapped host folders) under independently verified containment. Sandboxie-Plus shares the host "
-                   "kernel and is not VM-equivalent.")
+                   "and no mapped host folders). Sandboxie-Plus shares the host kernel and is not VM-equivalent.")
+SHARED_KERNEL_WARNING = ("This run used a shared-kernel sandbox (Sandboxie-Plus), not a virtual machine. A kernel or driver "
+                         "exploit can escape it and malware can detect it; do not treat a quiet run as safe.")
 EXECUTABLE_FORMATS = ("pe", "script")
 
 
@@ -20,7 +21,7 @@ def _refs(events):
     return [e["id"] for e in events[:MAX_REFS]]
 
 
-def build(session, artifact, events, gaps, coverage, *, generated_at):
+def build(session, artifact, events, gaps, coverage, *, generated_at, isolation_model=None):
     """``session``: public session dict; ``artifact``: Artifact dict or None; ``events``: normalized events with ids;
     ``gaps``: stored gap dicts; ``coverage``: backend category visibility."""
     by_cat = {c: {s: 0 for s in EVENT_STATUSES} for c in CATEGORIES}
@@ -90,9 +91,11 @@ def build(session, artifact, events, gaps, coverage, *, generated_at):
         warnings.append(QUIET_WARNING)
     if gaps:
         warnings.append(f"{len(gaps)} telemetry gap(s) were recorded during the session (see gaps).")
+    if isolation_model == "shared_kernel":
+        warnings.append(SHARED_KERNEL_WARNING)
     reasons = [f["text"] for f in factors]
     if not executed:
-        reasons.append("the sample was not executed under verified containment")
+        reasons.append("the sample was not executed, so nothing was observed")
     if executed and len(events) < 5:
         reasons.append("little or no behavior was observed; evasive samples stay quiet in detectable sandboxes")
     if gaps or any(coverage.get(c, "none") != "observed" for c in CATEGORIES):
@@ -121,5 +124,5 @@ def build(session, artifact, events, gaps, coverage, *, generated_at):
             "All paths, image names, registry keys and hosts in events originate from the sample's environment and are untrusted.",
             "File identity (SHA-256) is not runtime identity; process identities inside the sandbox are the collector's view.",
             "The report never states that a file is clean or safe.",
-        ],
+        ] + ([SHARED_KERNEL_WARNING] if isolation_model == "shared_kernel" else []),
     }

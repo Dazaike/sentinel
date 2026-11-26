@@ -99,20 +99,21 @@ class Replays:
         from sentinel.ai.service import budget_error  # noqa: PLC0415
         p, model = svc.provider_for_use(body["provider_id"], body.get("model"))
         mode, budget = body.get("ai_mode") or "quick", est.normalize_budget(body.get("budget"))
+        reasoning = est.normalize_reasoning(body.get("reasoning"))
         prior = [a for a in svc.list_analyses(investigation_id=inv_id, kind="ai.explain", limit=1, offset=0)[0]]
-        plan = svc.plan("explain", inv_id, p, model, mode, budget)
+        plan = svc.plan("explain", inv_id, p, model, mode, budget, reasoning=reasoning)
         approval_id = None
         if not svc.cache_lookup(plan.cache_key):
             svc.check_reachable(p)
             if plan.budget_error:
                 raise budget_error(plan.budget_error)
             if p["locality"] == "cloud":
-                params = svc.canonical_params("explain", p["id"], model, mode, budget)
+                params = svc.canonical_params("explain", p["id"], model, mode, budget, reasoning=reasoning)
                 svc.consume_cloud_approval(body.get("approval_id"), inv_id, params, request_id=request_id)
                 approval_id = body["approval_id"]
         estimate = svc.estimate(plan)
         job, _ = ctx.jobs.submit("ai.explain", {"investigation_id": inv_id, "provider_id": p["id"], "model": model, "mode": mode,
-                                                "budget": budget, "approval_id": approval_id},
+                                                "budget": budget, "reasoning": reasoning, "approval_id": approval_id},
                                  investigation_id=inv_id, timeout_s=svc.job_timeout(p), actor="user", request_id=request_id)
         orig = prior[0] if prior else None
         original = {"analysis": None if orig is None else {

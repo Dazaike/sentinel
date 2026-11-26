@@ -1,6 +1,6 @@
 # Agent 7 handoff — isolated behavioral analysis and safety gate
 
-Branch `agent/07-sandbox`, worktree `C:/Users/user/sentinel-wt/a07`, base `35ac244` (Wave 2 endpoint freeze).
+Branch `agent/07-sandbox`, worktree `<worktrees>/a07`, base `35ac244` (Wave 2 endpoint freeze).
 Interface doc: `docs/api/sandbox.md` (routes with examples, capability/limitations matrix, release blockers, independent
 verification procedure).
 

@@ -7,7 +7,7 @@ import { readToken, setV1Client, V1Client, type FetchLike } from "@/lib/v1/clien
 import type { Job } from "@/lib/v1/types"
 import { contract } from "@/features/__fixtures__/captured/contract"
 import { contract2 } from "@/features/__fixtures__/captured/contract2"
-import { fxAnalyses, fxCompareJob, fxEstimateCloud, fxEstimateCompare, fxEstimateLocal, fxProviders } from "@/features/analysis/__fixtures__/analysis"
+import { fxAnalyses, fxEstimateCloud, fxEstimateLocal, fxProviders } from "@/features/analysis/__fixtures__/analysis"
 import { fxIntelApprovalNeeded, fxIntelProviders, fxResearch, fxSources } from "@/features/research/__fixtures__/research"
 import { fxAcceptResult, fxExceptions, fxExpiredProposal, fxPreview, fxProposal, fxRollbackResult, fxUnsupportedProposal } from "@/features/rules/__fixtures__/rules"
 import { fxArtifact, fxCapabilities, fxImports, fxStatic, fxStrings, fxTools } from "@/features/static/__fixtures__/static"
@@ -108,9 +108,9 @@ function route(method: string, path: string, query: URLSearchParams, body: Recor
   if (m(/^\/providers\/[^/]+\/test$/))
     return json(202, { job: fxJob("ai.test", [], null, { provider_id: path.split("/")[2], ok: true, reason: null, message: "provider reachable (fixture)", latency_ms: 12, models_listed: 1 }), estimate: null })
   if (method === "POST" && path === "/analysis/estimate") {
-    if (body.operation === "compare") return json(200, { estimate: fxEstimateCompare })
     const cloud = fxProviders.find((p) => p.id === body.provider_id)?.locality === "cloud"
-    return json(200, { estimate: cloud ? fxEstimateCloud : fxEstimateLocal })
+    const level = typeof body.reasoning === "string" ? body.reasoning : "off"
+    return json(200, { estimate: { ...(cloud ? fxEstimateCloud : fxEstimateLocal), reasoning: { level, effort: level === "off" ? null : level, allowance_tokens: 0 } } })
   }
   if (method === "POST" && path === "/analysis/explain") {
     const cloud = fxProviders.find((p) => p.id === body.provider_id)?.locality === "cloud"
@@ -118,8 +118,6 @@ function route(method: string, path: string, query: URLSearchParams, body: Recor
     const an = fxAnalyses.find((a) => a.kind === "ai.explain")!
     return json(202, { job: fxJob("ai.explain", [{ kind: "analysis", id: an.id }], String(body.investigation_id ?? ""), { analysis_id: an.id, cached: false, status: "completed" }), estimate: fxEstimateLocal })
   }
-  if (method === "POST" && path === "/analysis/compare-models")
-    return json(202, { job: fxJob("ai.compare", fxCompareJob.result_refs, String(body.investigation_id ?? ""), fxCompareJob.result), estimate: { targets: fxEstimateCompare.targets } })
   if (method === "GET" && path === "/analysis") return json(200, page(fxAnalyses))
   if (method === "GET" && m(/^\/analysis\/an_/)) return analysisById(path.split("/")[2]) ? json(200, analysisById(path.split("/")[2])) : err(404, "not_found", "AI analysis not found")
   if (m(/^\/investigations\/[^/]+\/chat$/)) {

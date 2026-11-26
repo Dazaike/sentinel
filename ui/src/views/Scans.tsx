@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useRef } from "react"
-import { Alert02Icon } from "@hugeicons/core-free-icons"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
+import { Alert02Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table"
 import { headerClass, Icon, PageTitle, PlainHead, SectionTitle, ToggleLabel } from "@/components/common"
 import { ExcludedTag, ExcludeIconButton, RemoveExclusionButton, useExclusions } from "@/components/exclusions"
+import { LineDetail } from "@/components/LineDetail"
 import { LevelDot, SevCounts } from "@/components/sev"
 import { fmtTime, SEVN } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import type { ModuleDetail, ModuleSummary } from "@/lib/types"
-import { ExplainButton } from "@/features/investigations/explain"
-import { findingTarget } from "@/features/investigations/targets"
+import type { ModFlag, ModuleDetail, ModuleSummary } from "@/lib/types"
 
 export interface FocusLine {
   line: number
@@ -33,38 +32,36 @@ function ModStatus({ m }: { m: ModuleSummary }) {
         {m.ranElevated === false && m.admin && <span className="block text-med">ran without admin</span>}
       </span>
     )
-  return <span className="text-xs text-muted-foreground">Not run</span>
+  return <span className="text-xs text-muted-foreground">Not run yet</span>
 }
 
 const LINE_CLASS = ["", "shadow-[inset_3px_0_0_var(--sev-low)]", "bg-med/10 shadow-[inset_3px_0_0_var(--sev-med)]", "bg-high/12 shadow-[inset_3px_0_0_var(--sev-high)]"]
 
+const SECTION_RE = /^=+ (.+) =+$/
+
 function TextOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: boolean; focus: FocusLine | null }) {
-  const ref = useRef<HTMLPreElement>(null)
+  const ref = useRef<HTMLDivElement>(null)
+  const { exclude } = useExclusions()
+  const [open, setOpen] = useState<number | null>(null)
   const text = d.text || ""
   const focusLine = focus?.line
-  const body = useMemo(() => {
-    const byLine = new Map<number, number>()
-    for (const f of d.flags || []) byLine.set(f.line, Math.max(byLine.get(f.line) ?? -1, SEVN[f.sev]))
+
+  // A line chosen from the overview opens straight away.
+  useEffect(() => {
+    if (focus) setOpen(focus.line)
+  }, [focus])
+
+  const lines = useMemo(() => {
+    const byLine = new Map<number, ModFlag[]>()
+    for (const f of d.flags || []) byLine.set(f.line, [...(byLine.get(f.line) ?? []), f])
+    let section = ""
     return text.split("\n").map((l, i) => {
-      const sec = /^=+ .+ =+$/.test(l.trim())
-      const f = byLine.get(i) ?? -1
-      const hide = flaggedOnly && !sec && f < 1 && i !== focusLine
-      return (
-        <div
-          key={i}
-          data-line={i}
-          className={cn(
-            "min-h-[1.5em] px-3 whitespace-pre",
-            sec ? "mt-1.5 font-medium text-info" : f >= 1 && LINE_CLASS[f],
-            i === focusLine && "outline outline-1 -outline-offset-1 outline-ring/60",
-            hide && "hidden",
-          )}
-        >
-          {l || " "}
-        </div>
-      )
+      const sec = SECTION_RE.exec(l.trim())
+      if (sec) section = sec[1]
+      const flags = byLine.get(i) ?? []
+      return { l, i, isSection: !!sec, section, flags, level: Math.max(-1, ...flags.map((f) => SEVN[f.sev])) }
     })
-  }, [text, d.flags, flaggedOnly, focusLine])
+  }, [text, d.flags])
 
   // A running module streams output: keep the newest lines in view.
   useEffect(() => {
@@ -76,19 +73,75 @@ function TextOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: b
   }, [focus])
 
   return (
-    <pre ref={ref} className="m-0 max-h-[calc(100vh-220px)] overflow-auto rounded-lg border bg-panel py-2.5 font-mono text-xs leading-normal">
-      {body}
-    </pre>
+    <div ref={ref} className="max-h-[calc(100vh-220px)] overflow-auto rounded-lg border bg-panel py-2.5 font-mono text-xs leading-normal">
+      {lines.map(({ l, i, isSection, section, flags, level }) => {
+        const hide = flaggedOnly && !isSection && level < 1 && i !== focusLine
+        if (hide) return null
+        if (isSection || !l.trim())
+          return (
+            <div key={i} data-line={i} className={cn("min-h-[1.5em] px-3 whitespace-pre", isSection && "mt-1.5 font-medium text-info")}>
+              {l || " "}
+            </div>
+          )
+        const isOpen = open === i
+        const first = flags[0]
+        return (
+          <div key={i} data-line={i}>
+            <div
+              role="button"
+              tabIndex={0}
+              aria-expanded={isOpen}
+              title="Click to open this line"
+              onClick={() => setOpen(isOpen ? null : i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  setOpen(isOpen ? null : i)
+                }
+              }}
+              className={cn(
+                "group flex min-h-[1.5em] cursor-pointer items-start gap-1.5 px-3 whitespace-pre outline-none transition-colors hover:bg-muted/50 focus-visible:bg-muted/50",
+                level >= 1 && LINE_CLASS[level],
+                isOpen && "bg-selected hover:bg-selected",
+                i === focusLine && !isOpen && "outline outline-1 -outline-offset-1 outline-ring/60",
+              )}
+            >
+              <Icon icon={ArrowRight01Icon} className={cn("mt-[3px] size-3 text-muted-foreground opacity-0 transition-all group-hover:opacity-100 group-focus-visible:opacity-100", isOpen && "rotate-90 opacity-100")} />
+              <span className="min-w-0 flex-1">{l}</span>
+            </div>
+            {isOpen && (
+              <div className="px-3 pt-1 pb-2.5">
+                <LineDetail
+                  moduleId={d.id}
+                  moduleName={d.name}
+                  text={l}
+                  findingKey={first?.text}
+                  flags={flags.map((f) => [f.sev, f.why])}
+                  section={section}
+                  onExclude={
+                    first ? () => exclude({ kind: "finding", value: first.text, module: d.id, title: "Exclude finding", hint: flags.map((f) => f.why).join("; ") }) : undefined
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
 function TableOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: boolean; focus: FocusLine | null }) {
   const ref = useRef<HTMLDivElement>(null)
   const { exclude } = useExclusions()
+  const [open, setOpen] = useState<number | null>(null)
   const t = d.table!
 
   useEffect(() => {
-    if (focus) ref.current?.querySelector(`[data-line="${focus.line}"]`)?.scrollIntoView({ block: "center" })
+    if (focus) {
+      setOpen(focus.line)
+      ref.current?.querySelector(`[data-line="${focus.line}"]`)?.scrollIntoView({ block: "center" })
+    }
   }, [focus])
 
   return (
@@ -98,7 +151,7 @@ function TableOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: 
           <TableRow className="hover:bg-transparent">
             <PlainHead className="w-8" />
             <PlainHead className="w-32">
-              <span className="sr-only">Exclusion</span>
+              <span className="sr-only">Actions</span>
             </PlainHead>
             {t.columns.map((c) => (
               <PlainHead key={c} className="w-40">
@@ -108,45 +161,60 @@ function TableOutput({ d, flaggedOnly, focus }: { d: ModuleDetail; flaggedOnly: 
           </TableRow>
         </TableHeader>
         <TableBody>
-          {t.rows.map((r, i) =>
-            flaggedOnly && r.level < 1 && i !== focus?.line ? null : (
-              <TableRow
-                key={i}
-                data-line={i}
-                title={(r.excluded ? r.excludedFlags ?? [] : r.flags).map((f) => f[1]).join("; ")}
-                className={cn("[&>td]:px-2 [&>td]:py-1.5", i === focus?.line && "bg-selected hover:bg-selected")}
-              >
-                <TableCell className={r.excluded && "opacity-55"}>
-                  <LevelDot level={r.level} />
-                </TableCell>
-                <TableCell>
-                  {r.excluded ? (
-                    <span className="flex items-center gap-1.5">
-                      <ExcludedTag />
-                      <RemoveExclusionButton id={r.excluded.id} size="sm" label="Remove" />
-                    </span>
-                  ) : (
-                    r.flags.length > 0 && (
-                      <span className="flex items-center">
-                        <ExplainButton icon label="Explain this row" target={() => findingTarget(d.id, r.key)} />
+          {t.rows.map((r, i) => {
+            if (flaggedOnly && r.level < 1 && i !== focus?.line) return null
+            const isOpen = open === i
+            const flags = r.excluded ? (r.excludedFlags ?? []) : r.flags
+            return (
+              <Fragment key={i}>
+                <TableRow
+                  data-line={i}
+                  aria-expanded={isOpen}
+                  title={flags.map((f) => f[1]).join("; ") || "Click to open this row"}
+                  onClick={() => setOpen(isOpen ? null : i)}
+                  className={cn("cursor-pointer [&>td]:px-2 [&>td]:py-1.5", (isOpen || i === focus?.line) && "bg-selected hover:bg-selected")}
+                >
+                  <TableCell className={r.excluded && "opacity-55"}>
+                    <LevelDot level={r.level} />
+                  </TableCell>
+                  <TableCell>
+                    {r.excluded ? (
+                      <span className="flex items-center gap-1.5">
+                        <ExcludedTag />
+                        <RemoveExclusionButton id={r.excluded.id} size="sm" label="Remove" />
+                      </span>
+                    ) : (
+                      r.flags.length > 0 && (
                         <ExcludeIconButton
                           label="Exclude this row"
-                          onClick={() =>
-                            exclude({ kind: "finding", value: r.key, module: d.id, title: "Exclude finding", hint: r.flags.map((f) => f[1]).join("; ") })
-                          }
+                          onClick={() => exclude({ kind: "finding", value: r.key, module: d.id, title: "Exclude finding", hint: r.flags.map((f) => f[1]).join("; ") })}
                         />
-                      </span>
-                    )
-                  )}
-                </TableCell>
-                {r.cells.map((c, j) => (
-                  <TableCell key={j} className={cn("truncate font-mono", r.excluded && "text-muted-foreground opacity-70")} title={c}>
-                    {c}
+                      )
+                    )}
                   </TableCell>
-                ))}
-              </TableRow>
-            ),
-          )}
+                  {r.cells.map((c, j) => (
+                    <TableCell key={j} className={cn("truncate font-mono", r.excluded && "text-muted-foreground opacity-70")} title={c}>
+                      {c}
+                    </TableCell>
+                  ))}
+                </TableRow>
+                {isOpen && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={2 + t.columns.length} className="px-3 py-2.5 whitespace-normal">
+                      <LineDetail
+                        moduleId={d.id}
+                        moduleName={d.name}
+                        text={r.key}
+                        findingKey={r.key}
+                        flags={flags}
+                        cells={t.columns.map((name, j) => ({ name, value: r.cells[j] ?? "" }))}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            )
+          })}
         </TableBody>
       </Table>
     </div>
@@ -176,8 +244,8 @@ export function ScansView({
   return (
     <div className="h-full overflow-auto px-6 pt-5 pb-10">
       <PageTitle title="Scans">
-        Each module runs on demand and keeps its last result. Findings are graded by rules tuned for this machine; a flag means "look at this", not "this is
-        malware".
+        Each scan checks one area of this PC (startup entries, tasks, network settings, unsigned programs...) and keeps its last result. A flag means "look at
+        this", not "this is malware". Open a scan, then click any line of its output to see what is in it and investigate it.
       </PageTitle>
       <div className="overflow-hidden rounded-lg border bg-panel">
         {modules.map((m) => (
@@ -194,7 +262,7 @@ export function ScansView({
               }
             }}
             className={cn(
-              "grid cursor-pointer grid-cols-[minmax(0,1fr)_160px_130px_76px] items-center gap-4 border-b px-4 py-2.5 outline-none last:border-b-0 hover:bg-muted/50 focus-visible:bg-muted/50",
+              "grid cursor-pointer grid-cols-[minmax(0,1fr)_160px_130px_76px] items-center gap-4 border-b px-4 py-2.5 outline-none transition-colors last:border-b-0 hover:bg-muted/50 focus-visible:bg-muted/50",
               modSel === m.id && "bg-selected hover:bg-selected",
             )}
           >
@@ -224,12 +292,13 @@ export function ScansView({
       </div>
 
       {d && (
-        <>
+        <div key={d.id} className="animate-in fade-in slide-in-from-bottom-1 duration-200 motion-reduce:animate-none">
           <SectionTitle>
             {d.name} output
             <ToggleLabel checked={flaggedOnly} onChange={setFlaggedOnly}>
               Flagged lines only
             </ToggleLabel>
+            <span className="ml-auto text-[11px] font-normal text-muted-foreground">Click a line to open it</span>
           </SectionTitle>
           {d.error && (
             <div role="alert" className="mb-3 flex items-center gap-3 rounded-lg border border-high/40 bg-high/6 px-3.5 py-2.5">
@@ -240,12 +309,8 @@ export function ScansView({
               </span>
             </div>
           )}
-          {d.table ? (
-            <TableOutput key={d.id} d={d} flaggedOnly={flaggedOnly} focus={focus} />
-          ) : (
-            <TextOutput key={d.id} d={d} flaggedOnly={flaggedOnly} focus={focus} />
-          )}
-        </>
+          {d.table ? <TableOutput d={d} flaggedOnly={flaggedOnly} focus={focus} /> : <TextOutput d={d} flaggedOnly={flaggedOnly} focus={focus} />}
+        </div>
       )}
     </div>
   )

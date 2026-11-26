@@ -10,6 +10,7 @@ kept when they point at the provider's own report pages; indicator URLs from res
 The request/response mappings follow each provider's public API documentation as known to the author; they could
 not be verified live from this environment (see docs/api/intel.md "Unverified assumptions").
 """
+import json
 import re
 from urllib.parse import quote, urlencode
 
@@ -380,18 +381,65 @@ class AutorunsVT(Provider):
         return result("ok", assessment, summary, source(None, f"Sentinel {when}: autorunsc VirusTotal ratio", excerpt, finished_at))
 
 
-class GeneralSearch(Provider):
-    """Placeholder entry that is *reported* as unsupported: no search/vendor-research provider is implemented."""
-    id, name = "general_search", "General research / vendor search"
-    locality = "none"
-    indicator_types = ("text",)
-    requires_credential = False
-    adapter_version = "none"
-    terms_note = "No search provider is configured or implemented; research queries are reported as unsupported, never answered."
+class GeminiSearch(RemoteProvider):
+    """Web research through a separate search-grounded model (Gemini ``google_search`` tool).
+
+    Sends only the normalized query (a fixed instruction plus the user's text or a SHA-256), never evidence, paths or
+    files. The reply is a model-written summary of web pages: it is stored as an ``external_claim`` source, never as a
+    verdict (assessment stays ``unknown``). Provider-supplied links are dropped (they are redirect URLs).
+    """
+    id, name, host = "general_search", "Web search (Gemini)", "generativelanguage.googleapis.com"
+    indicator_types = ("text", "sha256")
+    auth_header = "x-goog-api-key"
+    adapter_version = "gemini-search-1"
+    max_bytes = 512 * 1024
+    timeout_s = 60.0
+    MODEL = "gemini-2.5-flash"
+    INSTRUCTION = ("Using web search, say in at most 6 sentences what the following software, file name or file hash is: "
+                   "the product and publisher, whether it is legitimate, potentially unwanted or known malware, and "
+                   "what the sources say. If you find nothing reliable, say so. Query: ")
+    terms_note = ("Google Gemini API with the Google Search grounding tool (API key from Google AI Studio; paid tiers "
+                  "bill per grounded prompt). Only the query text or SHA-256 is sent; the answer is a model summary of "
+                  "web pages and may be wrong.")
+
+    def build(self, ind, api_key):
+        body = {"contents": [{"parts": [{"text": self.INSTRUCTION + ind["value"]}]}], "tools": [{"google_search": {}}],
+                "generationConfig": {"temperature": 0, "maxOutputTokens": 800}}
+        h = self._headers(api_key)
+        h["Content-Type"] = "application/json"
+        return {"method": "POST", "url": f"https://{self.host}/v1beta/models/{self.MODEL}:generateContent", "headers": h,
+                "body": json.dumps(body, separators=(",", ":")).encode("utf-8"), "fields": {"query": ind["value"], "tool": "google_search"}}
+
+    def parse(self, ind, status, payload):
+        if status != 200 or not isinstance(payload, dict):
+            return None
+        cands = payload.get("candidates")
+        cand = cands[0] if isinstance(cands, list) and cands and isinstance(cands[0], dict) else None
+        if cand is None:
+            return failure("bad_response", "Gemini returned no candidate answer (the prompt may have been blocked)")
+        content = cand.get("content") if isinstance(cand.get("content"), dict) else {}
+        parts = content.get("parts") if isinstance(content.get("parts"), list) else []
+        text = " ".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)).strip()
+        meta = cand.get("groundingMetadata") if isinstance(cand.get("groundingMetadata"), dict) else {}
+        queries = str_list(meta.get("webSearchQueries"), 5, 120)
+        sites = []
+        for chunk in meta.get("groundingChunks") if isinstance(meta.get("groundingChunks"), list) else []:
+            web = chunk.get("web") if isinstance(chunk, dict) and isinstance(chunk.get("web"), dict) else {}
+            title = clean(web.get("title"), 80) if isinstance(web.get("title"), str) else None
+            if title and title not in sites and len(sites) < 8:
+                sites.append(title)
+        title = f"Web search (Gemini): {clean(ind['value'], 100)}"
+        if not text:
+            return result("not_found", UNKNOWN, {"known": False, "note": "Gemini returned no answer text. " + ABSENCE_NOTE},
+                          source(None, title, "Gemini returned no answer. " + ABSENCE_NOTE))
+        grounded = bool(sites)
+        summary = {"answer": clean(text, 1500), "search_queries": queries, "cited_sites": sites, "grounded": grounded}
+        excerpt = clean(text, EXCERPT_MAX - 120) + (" Cited sites: " + ", ".join(sites) + "." if grounded else
+                                                    " No web sources were cited, so this answer is not backed by a search result.")
+        return result("ok", UNKNOWN, summary, source(None, title, excerpt))
 
 
-REMOTE = (VirusTotal(), MalwareBazaar(), URLhaus(), AbuseIPDB())
+REMOTE = (VirusTotal(), MalwareBazaar(), URLhaus(), AbuseIPDB(), GeminiSearch())
 LOCAL = (AutorunsVT(),)
-UNSUPPORTED = (GeneralSearch(),)
-ALL = {p.id: p for p in (*REMOTE, *LOCAL, *UNSUPPORTED)}
+ALL = {p.id: p for p in (*REMOTE, *LOCAL)}
 PROVIDER_HOSTS = frozenset(p.host for p in REMOTE)

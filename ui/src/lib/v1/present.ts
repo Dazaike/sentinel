@@ -1,5 +1,5 @@
 /** Pure display helpers for v1 data: estimates, budgets, redaction previews, freshness, indicators. */
-import { INDICATOR_TYPES, type Analysis, type Estimate, type Evidence, type Indicator, type TransferPreview, type TrustClass, type VerdictValue } from "./types"
+import { INDICATOR_TYPES, type Analysis, type Estimate, type Evidence, type Indicator, type ReasoningLevel, type ReasoningRecord, type TransferPreview, type TrustClass, type VerdictValue } from "./types"
 
 // ---------------------------------------------------------------- estimates
 
@@ -106,6 +106,33 @@ export function previewSummary(p: TransferPreview) {
     sent: [...p.fields_sent],
     redacted: [...p.fields_redacted],
   }
+}
+
+// ---------------------------------------------------------------- reasoning
+
+export const REASONING_LABEL: Record<ReasoningLevel, string> = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" }
+
+export const REASONING_HELP = "Lets the model think before it answers. Slower and costlier because the thinking counts as output tokens; it may help with hard or ambiguous cases."
+
+export interface ReasoningSummary {
+  /** Label of the requested level. */
+  level: string
+  /** `off`: not requested; `ignored`: requested but the provider rejected the setting; `applied`: sent to the provider. */
+  status: "off" | "ignored" | "applied"
+  hasText: boolean
+  /** One plain sentence for the metadata / empty state. */
+  note: string
+}
+
+/** What to tell the user about an analysis's reasoning. The text itself is untrusted model output. */
+export function describeReasoning(r: ReasoningRecord): ReasoningSummary {
+  const level = REASONING_LABEL[r.requested]
+  const hasText = !!r.text
+  if (r.requested === "off")
+    return { level, status: "off", hasText, note: hasText ? "Reasoning was off, but the model returned its thinking anyway." : "Reasoning was off." }
+  if (!r.applied)
+    return { level, status: "ignored", hasText, note: "Ignored by this provider: it rejected the reasoning setting, so the request ran without it." }
+  return { level, status: "applied", hasText, note: hasText ? "The model's reasoning is shown below." : "Not provided by this model: the setting was sent but no reasoning text came back." }
 }
 
 // ---------------------------------------------------------------- verdicts and trust

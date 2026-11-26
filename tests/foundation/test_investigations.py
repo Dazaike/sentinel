@@ -88,6 +88,17 @@ class InvestigationTests(unittest.TestCase):
         self.assertEqual(self.c.post("/investigations", {"target": {"type": "finding", "module": "persistence", "key": "nope"}}).status, 404)
         self.assertEqual(self.c.post("/investigations", {"target": {"type": "finding", "module": "zzz", "key": "x"}}).status, 404)
 
+    def test_ungraded_text_line_can_be_investigated(self):
+        self.legacy.modules["persistence"]["text"] = "===== RUN KEYS =====\n[HKLM\\Run]\n  Tool = \"C:\\Tools\\tool.exe\" -x\n  Other = b.exe\n"
+        inv = self.create({"type": "finding", "module": "persistence", "key": '  Tool = "C:\\Tools\\tool.exe" -x'})
+        rec = inv["snapshot"]["data"]["record"]
+        self.assertEqual(inv["rule_severity"]["level"], -1)
+        self.assertEqual((rec["line"]["line"], rec["line"]["section"]), (2, "RUN KEYS"))
+        self.assertEqual(rec["line"]["before"], ["===== RUN KEYS =====", "[HKLM\\Run]"])
+        self.assertEqual(rec["line"]["after"], ["  Other = b.exe", ""])
+        self.assertEqual(rec["flags"], [])
+        self.assertEqual(self.c.post("/investigations", {"target": {"type": "finding", "module": "persistence", "key": "not a line"}}).status, 404)
+
     def test_artifact_snapshot(self):
         d = os.path.realpath(tempfile.mkdtemp(prefix="sentinel-art-"))
         try:

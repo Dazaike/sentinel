@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { AiBrain01Icon, CloudIcon, ComputerIcon } from "@hugeicons/core-free-icons"
+import { AiBrain01Icon, CloudIcon, ComputerIcon, PlayIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
@@ -7,7 +7,7 @@ import { Icon } from "@/components/common"
 import { getAnalysis, type Budget } from "@/lib/v1/api"
 import { cloudApprovalDraft, issueApproval, needsApproval, type UserConfirmation } from "@/lib/v1/approvals"
 import { V1Error } from "@/lib/v1/errors"
-import { addUsage, formatCost, formatSeconds, formatTokens, LOCALITY_LABEL, NO_SPEND, withinBudget, type Spend } from "@/lib/v1/present"
+import { addUsage, formatCost, formatSeconds, formatTokens, LOCALITY_LABEL, NO_SPEND, REASONING_LABEL, withinBudget, type Spend } from "@/lib/v1/present"
 import type { Analysis, Approval, Estimate, Job } from "@/lib/v1/types"
 import { DL, ErrorNotice, Field, JsonText, LocalityTag, Muted } from "@/features/shared/kit"
 import { useAction } from "@/features/shared/useV1"
@@ -34,6 +34,7 @@ function parseBudget(tokens: string, cost: string): Budget | string {
 }
 
 export function EstimateView({ e }: { e: Estimate }) {
+  const r = e.reasoning
   return (
     <DL
       rows={[
@@ -44,6 +45,7 @@ export function EstimateView({ e }: { e: Estimate }) {
             {LOCALITY_LABEL[e.locality]}
           </span>,
         ],
+        ["Reasoning", r.level === "off" ? "Off" : `${REASONING_LABEL[r.level]} · adds up to ${formatTokens(r.allowance_tokens)} output tokens for thinking (still capped by the model's output limit)`],
         ["Tokens", `${formatTokens(e.input_tokens)} in · ${formatTokens(e.output_tokens)} out per attempt (estimate)`],
         ...(e.worst_case_tokens !== null ? [["Worst case", `${formatTokens(e.worst_case_tokens)} tokens over ${e.max_attempts ?? "?"} attempts`] as [string, ReactNode]] : []),
         ["Cost", e.price_known ? `${formatCost(e.cost, true, e.currency)}${e.worst_case_cost !== null ? ` (worst case ${formatCost(e.worst_case_cost, true, e.currency)})` : ""}` : "unknown (no price configured for this model)"],
@@ -78,13 +80,14 @@ export interface RunFlowProps {
 
 /**
  * Estimate → (local: run | cloud: exact preview + explicit approval → run) → followed job → retry only through a
- * fresh estimate that fits the remaining budget. Never sends anything without a click; never falls back.
+ * fresh estimate that fits the remaining budget. `Run` estimates first when there is no current valid estimate, then
+ * starts local runs immediately and opens the review-and-approve dialog for cloud runs. Never sends anything without a
+ * click; never sends to a cloud provider without the approval; never falls back to another provider.
  */
 export function RunFlow({ formKey, canEstimate, title, destination, estimate, submit, onDone, extraEstimate, disabled }: RunFlowProps) {
   const [budgetTokens, setBudgetTokens] = useState("")
   const [budgetCost, setBudgetCost] = useState("")
   const [est, setEst] = useState<Estimated | null>(null)
-  const [stale, setStale] = useState<string | null>(null)
   const [approvalOpen, setApprovalOpen] = useState(false)
   const [job, setJob] = useState<Job | null>(null)
   const [outcome, setOutcome] = useState<JobOutcome | null>(null)
@@ -95,50 +98,59 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
   const key = `${formKey}|${budgetTokens}|${budgetCost}`
   const current = est && est.key === key ? est : null
   const running = job !== null && outcome === null
-  const fit = current && typeof budget !== "string" ? withinBudget(budget, spent, current.e) : null
-  const serverBudget = current?.e.budget
-  const blocked = current
-    ? !current.e.available
-      ? current.e.unavailable_reason ?? "This provider cannot be used right now."
-      : serverBudget && !serverBudget.ok
-        ? `Budget check failed: ${serverBudget.reason ?? "budget exceeded"}.`
-        : needsApproval(current.e) && !current.e.approval_request
-          ? "The server did not prepare an approval request, so this cloud transfer cannot be sent."
-          : needsApproval(current.e) && !current.e.transfer_preview
-            ? "The server did not provide a transfer preview, so this cloud transfer cannot be sent."
-            : fit && !fit.ok
-              ? fit.reason
-              : null
-    : null
+  const limitsSet = budgetTokens.trim() !== "" || budgetCost.trim() !== ""
 
-  const runEstimate = () =>
-    action.run(async () => {
-      if (typeof budget === "string") return
-      setStale(null)
-      setOutcome(null)
-      setJob(null)
-      setEst({ e: await estimate(budget), key, at: Date.now() })
-    })
+  /** Why this estimate cannot be run right now (provider, server budget check, missing approval data, local budget). */
+  const blockedFor = (e: Estimate): string | null => {
+    if (!e.available) return e.unavailable_reason ?? "This provider cannot be used right now."
+    if (e.budget && !e.budget.ok) return `Budget check failed: ${e.budget.reason ?? "budget exceeded"}.`
+    if (needsApproval(e) && !e.approval_request) return "The server did not prepare an approval request, so this cloud transfer cannot be sent."
+    if (needsApproval(e) && !e.transfer_preview) return "The server did not provide a transfer preview, so this cloud transfer cannot be sent."
+    const fit = typeof budget === "string" ? null : withinBudget(budget, spent, e)
+    return fit && !fit.ok ? fit.reason : null
+  }
+  const blocked = current ? blockedFor(current.e) : null
 
-  const isStale = () => {
-    if (current && Date.now() - current.at > ESTIMATE_TTL_MS) {
-      setEst(null)
-      setStale("The estimate is more than 5 minutes old. Estimate again before running.")
-      return true
-    }
-    return false
+  const resetRun = () => {
+    setOutcome(null)
+    setJob(null)
   }
 
-  const start = async (approval: Approval | null) => {
-    const r = await submit(current!.e, approval, typeof budget === "string" ? {} : budget)
+  const fetchEstimate = async (): Promise<Estimated | null> => {
+    if (typeof budget === "string") return null
+    resetRun()
+    const fresh = { e: await estimate(budget), key, at: Date.now() }
+    setEst(fresh)
+    return fresh
+  }
+
+  const runEstimate = () => action.run(async () => void (await fetchEstimate()))
+
+  const start = async (e: Estimate, approval: Approval | null) => {
+    const r = await submit(e, approval, typeof budget === "string" ? {} : budget)
     setOutcome(null)
     setJob(r.job)
   }
 
+  /** Estimate when there is no current valid estimate; then local -> start, cloud -> review-and-approve dialog. */
+  const run = () =>
+    action.run(async () => {
+      if (typeof budget === "string") return
+      let cur: Estimated | null = current && Date.now() - current.at <= ESTIMATE_TTL_MS ? current : null
+      if (!cur) cur = await fetchEstimate()
+      if (!cur || blockedFor(cur.e)) return
+      if (needsApproval(cur.e)) {
+        setApprovalOpen(true)
+        return
+      }
+      await start(cur.e, null)
+    })
+
   const confirmCloud = async (c: UserConfirmation) => {
     if (!current) throw new V1Error("approval_boundary", "Estimate again before sending.")
+    if (Date.now() - current.at > ESTIMATE_TTL_MS) throw new V1Error("approval_boundary", "The estimate is more than 5 minutes old. Close this dialog and press Run again.")
     const approval = await issueApproval(cloudApprovalDraft(current.e), c)
-    await start(approval)
+    await start(current.e, approval)
   }
 
   const done = async (o: JobOutcome) => {
@@ -149,8 +161,7 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
       try {
         const a = await getAnalysis(ref.id)
         analyses.push(a)
-        // A comparison's usage is the sum of its per-model analyses, which are counted individually.
-        if (a.kind !== "ai.compare") s = addUsage(s, a.usage)
+        s = addUsage(s, a.usage)
       } catch {
         s = { ...s, costUnknown: true }
       }
@@ -162,25 +173,38 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
     onDone?.(o, analyses)
   }
 
+  const cloud = !!current && needsApproval(current.e)
+  const runLabel = current && !running ? (cloud ? "Review and send…" : current.e.cache.hit ? "Use cached result" : "Run") : "Run"
+  const idle = !canEstimate || disabled || action.busy || running || typeof budget === "string"
+
   return (
     <div className="grid gap-3">
-      <div className="flex flex-wrap items-end gap-3">
-        <Field label="Token budget" hint="Total across runs here">
-          {(id) => <Input id={id} inputMode="numeric" className="w-28 font-mono" value={budgetTokens} onChange={(e) => setBudgetTokens(e.target.value)} placeholder="none" disabled={running} />}
-        </Field>
-        <Field label="Cost budget (USD)" hint="Total across runs here">
-          {(id) => <Input id={id} inputMode="decimal" className="w-28 font-mono" value={budgetCost} onChange={(e) => setBudgetCost(e.target.value)} placeholder="none" disabled={running} />}
-        </Field>
-        <Button variant="outline" disabled={!canEstimate || disabled || action.busy || running || typeof budget === "string"} onClick={runEstimate}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" disabled={idle} onClick={() => void runEstimate()}>
           {action.busy && !current ? <Spinner className="size-3.5" /> : <Icon icon={AiBrain01Icon} className="size-3.5" />}
           Estimate
         </Button>
+        <Button disabled={idle || !!blocked} onClick={() => void run()}>
+          {action.busy ? <Spinner className="size-3.5" /> : <Icon icon={cloud ? CloudIcon : PlayIcon} className="size-3.5" />}
+          {runLabel}
+        </Button>
+        <span className="text-[11px] text-muted-foreground">Estimate shows the cost first. Run estimates if needed, then runs on this PC or asks you to review before anything is sent to the cloud.</span>
       </div>
+      <details className="text-xs">
+        <summary className="cursor-pointer text-muted-foreground">Advanced: limits{limitsSet ? " (set)" : ""}</summary>
+        <div className="mt-2 flex flex-wrap items-end gap-3 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
+          <Field label="Token budget" hint="Total across runs here">
+            {(id) => <Input id={id} inputMode="numeric" className="w-28 font-mono" value={budgetTokens} onChange={(e) => setBudgetTokens(e.target.value)} placeholder="none" disabled={running} />}
+          </Field>
+          <Field label="Cost budget (USD)" hint="Total across runs here">
+            {(id) => <Input id={id} inputMode="decimal" className="w-28 font-mono" value={budgetCost} onChange={(e) => setBudgetCost(e.target.value)} placeholder="none" disabled={running} />}
+          </Field>
+        </div>
+      </details>
       {typeof budget === "string" && <p className="text-xs text-high">{budget}</p>}
-      {stale && <p className="text-xs text-med">{stale}</p>}
-      {est && !current && <Muted>The settings changed since the last estimate. Estimate again.</Muted>}
+      {est && !current && <Muted>The settings changed since the last estimate. Press Estimate or Run to refresh it.</Muted>}
       {current && !running && (
-        <div className="rounded-lg border px-3 py-2.5">
+        <div className="rounded-lg border px-3 py-2.5 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200">
           <div className="flex items-center gap-2 text-xs font-medium">
             Estimate <LocalityTag locality={current.e.locality} />
           </div>
@@ -200,19 +224,6 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
             </details>
           )}
           {blocked && <p className="mt-2 text-xs text-med">{blocked}</p>}
-          <div className="mt-3 flex flex-wrap gap-2">
-            {needsApproval(current.e) ? (
-              <Button disabled={!!blocked || action.busy || disabled} onClick={() => !isStale() && setApprovalOpen(true)}>
-                <Icon icon={CloudIcon} className="size-3.5" />
-                Review and send…
-              </Button>
-            ) : (
-              <Button disabled={!!blocked || action.busy || disabled} onClick={() => !isStale() && void action.run(() => start(null))}>
-                {action.busy ? <Spinner className="size-3.5" /> : <Icon icon={ComputerIcon} className="size-3.5" />}
-                {current.e.cache.hit ? "Use cached result" : "Run locally"}
-              </Button>
-            )}
-          </div>
         </div>
       )}
       {action.error && <ErrorNotice error={action.error} />}
@@ -220,7 +231,7 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
       {outcome && outcome.view.state !== "completed" && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {outcome.view.state === "cancelled" ? "The run was cancelled." : outcome.view.state === "partial" ? "The run finished partially." : "The run did not complete."}
-          <Button variant="outline" size="sm" disabled={action.busy} onClick={runEstimate}>
+          <Button variant="outline" size="sm" disabled={action.busy} onClick={() => void runEstimate()}>
             Estimate again to retry
           </Button>
           <span>Retrying needs a fresh estimate{current && needsApproval(current.e) ? " and a new approval" : ""} and must fit the remaining budget.</span>
@@ -236,7 +247,7 @@ export function RunFlow({ formKey, canEstimate, title, destination, estimate, su
           open={approvalOpen}
           onOpenChange={setApprovalOpen}
           title={`Send to ${destination}?`}
-          description="This sends the redacted text below to a cloud provider. The approval is single-use, expires in a few minutes and is bound to exactly this payload, provider, model and budget."
+          description="This sends the redacted text below to a cloud provider. The approval is single-use, expires in a few minutes and is bound to exactly this payload, provider, model, reasoning level and budget."
           acknowledge="I reviewed exactly what will be sent and accept the estimated cost."
           confirmLabel="Approve and send"
           onConfirm={confirmCloud}

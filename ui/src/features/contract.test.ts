@@ -165,10 +165,19 @@ describe("docs examples pass the client validators", () => {
 })
 
 describe("kind-specific analysis results", () => {
-  test("chat and compare analyses parse as their own result kinds", () => {
+  test("chat analyses parse as chat; stored legacy ai.compare analyses stay loadable but are not interpreted", () => {
     const list = parse(T.paged(T.analysis), contract.ai_analysis_list.body).items
     const kinds = Object.fromEntries(list.map((a) => [a.kind, T.analysisResult(a).kind]))
-    expect(kinds).toEqual({ "ai.explain": "verdict", "ai.chat": "chat", "ai.compare": "compare" })
+    expect(kinds).toEqual({ "ai.explain": "verdict", "ai.chat": "chat", "ai.compare": "none" })
+  })
+  test("analyses and chat answers from before reasoning levels read as reasoning off", () => {
+    const list = parse(T.paged(T.analysis), contract.ai_analysis_list.body).items
+    expect(list.every((a) => a.reasoning.requested === "off" && a.reasoning.text === null)).toBe(true)
+    expect(parse(T.paged(T.chatMessage), contract.ai_chat_list.body).items.every((m) => m.reasoning === null)).toBe(true)
+  })
+  test("a stored reasoning record keeps text, tokens and the rejection reason", () => {
+    const a = parse(T.analysis, { ...(contract.ai_analysis_explain.body as object), reasoning: { requested: "high", applied: false, effort: null, reason: "provider_rejected_parameter", text: "t", tokens: 7 } })
+    expect(a.reasoning).toEqual({ requested: "high", applied: false, effort: null, reason: "provider_rejected_parameter", text: "t", text_truncated: false, tokens: 7 })
   })
   test("an invented verdict value is reported invalid, never rendered", () => {
     expect(T.analysisResult({ kind: "ai.explain", result: { verdict: "confirmed_malicious" } }).kind).toBe("invalid")

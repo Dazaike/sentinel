@@ -1,5 +1,5 @@
-"""/api/v1 routes of the sandbox package (ledger §8b Sandbox block, plus /sandbox/status, /sandbox/preflight/:id and
-/sandbox/sessions/:id/reconcile)."""
+"""/api/v1 routes of the sandbox package (ledger §8b Sandbox block, plus /sandbox/status, /sandbox/preflight/:id,
+/sandbox/sessions/:id/reconcile and the approval-gated /sandbox/setup/* steps)."""
 from sentinel.foundation.errors import ValidationFailed
 from sentinel.foundation.http import Response, page_params, paged
 
@@ -20,6 +20,8 @@ START_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {
 CLEANUP_SCHEMA = {"type": "object", "additionalProperties": False,
                   "properties": {"approval_id": APPROVAL_ID, "preserve_events": {"type": "boolean"}}}
 EMPTY_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {}}  # stop/reconcile take no PID or target
+SETUP_SCHEMA = {"type": "object", "additionalProperties": False,
+                "properties": {"approval_id": APPROVAL_ID, "backend_id": {"type": "string", "pattern": ID}}}
 
 
 def _int_arg(req, name, default, lo, hi):
@@ -99,4 +101,16 @@ def register(router, ctx):
     router.post("/sandbox/sessions/:id/reconcile", reconcile, name="sandbox.sessions.reconcile", schema=EMPTY_SCHEMA, max_body=1024)
     router.post("/sandbox/sessions/:id/cleanup", cleanup, name="sandbox.sessions.cleanup", schema=CLEANUP_SCHEMA, max_body=1024)
     router.get("/sandbox/sessions/:id/events", events, name="sandbox.sessions.events")
+
+    def setup_start_services(req):
+        b = req.body or {}
+        return svc.setup(b.get("backend_id", "sandboxie_plus"), "start_services", b.get("approval_id"), request_id=req.request_id)
+
+    def setup_prepare_box(req):
+        b = req.body or {}
+        return svc.setup(b.get("backend_id", "sandboxie_plus"), "prepare_box", b.get("approval_id"), request_id=req.request_id)
+
+    router.post("/sandbox/setup/start-services", setup_start_services, name="sandbox.setup.start_services", schema=SETUP_SCHEMA,
+                max_body=1024)
+    router.post("/sandbox/setup/prepare-box", setup_prepare_box, name="sandbox.setup.prepare_box", schema=SETUP_SCHEMA, max_body=1024)
     router.get("/sandbox/sessions/:id/report", report, name="sandbox.sessions.report")

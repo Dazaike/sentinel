@@ -18,7 +18,7 @@ H "plug_daemon.py"
 $pr = Get-CimInstance Win32_Process -Filter "ProcessId=13576"
 "Parent: " + ((Get-CimInstance Win32_Process -Filter "ProcessId=$($pr.ParentProcessId)").CommandLine)
 "Created: $($pr.CreationDate)"
-$f = Get-ChildItem C:\Users\user -Recurse -Filter plug_daemon.py -Depth 6 -ErrorAction SilentlyContinue | Select -First 5
+$f = Get-ChildItem $env:USERPROFILE -Recurse -Filter plug_daemon.py -Depth 6 -ErrorAction SilentlyContinue | Select -First 5
 $f | % { "$($_.FullName) modified=$($_.LastWriteTime) size=$($_.Length)" }
 try { "Remote 52.42.215.72 -> " + [System.Net.Dns]::GetHostEntry("52.42.215.72").HostName } catch { "rDNS failed" }
 

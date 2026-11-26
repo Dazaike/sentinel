@@ -31,10 +31,10 @@ class CloudTests(unittest.TestCase):
             self.assertIn("$.subject.path[0].value", tp["fields_redacted"])
             self.assertNotIn("hunter2", tp["preview_text"])
             apv = env.approve(est["approval_request"])
-            # QA-15: the binding covers the operation and every target, not only the payload digest
+            # QA-15: the binding covers the operation, every target and the reasoning level, not only the payload digest
             self.assertEqual(apv["binding"]["target_digest"], digest({
                 "operation": "explain", "targets": [[c["id"], "cloud-model"]],
-                "payloads": [[f"{c['id']}|cloud-model|{c['endpoint']}", tp["payload_digest"]]]}))
+                "payloads": [[f"{c['id']}|cloud-model|{c['endpoint']}", tp["payload_digest"], "off"]]}))
             env.transport.responses.append(completion(verdict(inv["snapshot_evidence_id"])))
             job = env.run_explain(inv["id"], c["id"], approval_id=apv["id"])
             self.assertEqual(job["state"], "completed", job)
@@ -126,31 +126,29 @@ class CloudTests(unittest.TestCase):
                                                "params": {"operation": "explain", "provider_id": p["id"]}, "confirm": True})
             self.assertEqual(r.status, 409)
 
-    def test_approval_bound_to_operation_and_targets(self):
-        """QA-15: an explain approval cannot back compare-models (same cloud payload) or chat, and stays unconsumed."""
+    def test_approval_bound_to_operation_and_reasoning(self):
+        """QA-15: an explain approval cannot back chat, and an approval is bound to the reasoning level; both stay unconsumed."""
         with self._env() as env:
-            c, p, inv = env.enable_cloud(), env.add_provider(), env.investigate()
+            c, inv = env.enable_cloud(), env.investigate()
             apv = env.approve(self._estimate(env, inv, c)["approval_request"])
-            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "approval_id": apv["id"],
-                                                             "targets": [{"provider_id": c["id"]}, {"provider_id": p["id"]}]})
-            self.assertEqual((r.status, r.json()["error"]["details"]["reason"]), (403, "changed"), r.body)
             r = env.client.post(f"/investigations/{inv['id']}/chat", {"message": "why?", "provider_id": c["id"],
                                                                       "approval_id": apv["id"]})
             self.assertEqual(r.status, 403, r.body)
+            r = env.explain(inv["id"], c["id"], expect=403, approval_id=apv["id"], reasoning="high")
+            self.assertEqual(r["error"]["details"]["reason"], "changed")
             self.assertEqual(env.client.get(f"/approvals/{apv['id']}").json()["status"], "active")
             self.assertEqual(env.transport.sent, [])
-            # a compare approval is bound to its exact target list (a different local partner is refused)
-            p2 = env.add_provider(name="Other", endpoint="http://localhost:8081/v1", default_model="other")
-            targets = [{"provider_id": c["id"]}, {"provider_id": p["id"]}]
-            est = env.client.post("/analysis/estimate", {"investigation_id": inv["id"], "operation": "compare",
-                                                         "targets": targets}).json()["estimate"]
-            capv = env.approve(est["approval_request"])
-            r = env.client.post("/analysis/compare-models", {"investigation_id": inv["id"], "approval_id": capv["id"],
-                                                             "targets": [{"provider_id": c["id"]}, {"provider_id": p2["id"]}]})
-            self.assertEqual((r.status, r.json()["error"]["details"]["reason"]), (403, "changed"), r.body)
-            r = env.explain(inv["id"], c["id"], expect=403, approval_id=capv["id"])
+            est = self._estimate(env, inv, c, reasoning="high")
+            self.assertEqual(est["approval_request"]["params"]["reasoning"], "high")
+            hapv = env.approve(est["approval_request"])
+            self.assertEqual(hapv["preview"]["reasoning"], "high")
+            r = env.explain(inv["id"], c["id"], expect=403, approval_id=hapv["id"])  # approved high, requested off
             self.assertEqual(r["error"]["details"]["reason"], "changed")
             self.assertEqual(env.transport.sent, [])
+            env.transport.responses.append(completion(verdict(inv["snapshot_evidence_id"])))
+            job = env.wait(env.explain(inv["id"], c["id"], approval_id=hapv["id"], reasoning="high")["job"]["id"])
+            self.assertEqual(job["state"], "completed", job)
+            self.assertEqual(env.sent_json()["reasoning_effort"], "high")
 
     def test_cloud_key_required(self):
         with self._env() as env:

@@ -35,7 +35,11 @@ export const listAudit = (q: PageQ & { category?: string; action?: string }, o: 
   c(client).get("/audit", T.paged(T.auditEvent), { ...o, query: q })
 
 export const registerArtifact = (path: string, client?: V1Client) => c(client).post("/artifacts", { path }, T.artifact)
+/** Uploads a dropped or picked file (browsers hide real paths) to Sentinel's upload folder and registers it as an artifact. */
+export const uploadArtifact = (file: File, o: Sig = {}, client?: V1Client) => c(client).upload("/artifacts/upload", file, T.artifact, { ...o, query: { name: file.name } })
 export const getArtifact = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/artifacts/${encodeURIComponent(id)}`, T.artifact, o)
+/** Registered files, newest first (the sandbox lab's picker). */
+export const listArtifacts = (q: PageQ, o: Sig = {}, client?: V1Client) => c(client).get("/artifacts", T.paged(T.artifact), { ...o, query: q })
 
 // ---------------------------------------------------------------- AI (Agent 2, docs/api/ai.md)
 
@@ -59,10 +63,8 @@ export interface ProviderInput {
 
 export type Budget = { max_cost?: number | null; max_tokens?: number | null }
 export type Mode = "quick" | "deep"
-export interface CompareTarget {
-  provider_id: string
-  model?: string
-}
+/** Reasoning level (`off` sends nothing extra; the others are sent as `reasoning_effort`). */
+export type Reasoning = T.ReasoningLevel
 
 export const listProviders = (o: Sig = {}, client?: V1Client) => c(client).get("/providers", T.items(T.aiProvider), o)
 export const saveProvider = (p: ProviderInput, client?: V1Client) => c(client).post("/providers", p, T.aiProvider)
@@ -75,15 +77,15 @@ export const discoverModels = (id: string, client?: V1Client) => c(client).post(
 export const getProviderModels = (id: string, o: Sig = {}, client?: V1Client) =>
   c(client).get(`/providers/${encodeURIComponent(id)}/models`, T.providerModels, o)
 
-/** `POST /analysis/estimate` (schema ESTIMATE). Chat needs `message`; compare needs `targets` and no provider_id. */
+/** `POST /analysis/estimate` (schema ESTIMATE). Chat needs `message`. */
 export interface EstimateRequest {
   investigation_id: string
-  operation?: "explain" | "chat" | "compare"
+  operation?: "explain" | "chat"
   provider_id?: string
   model?: string
   mode?: Mode
+  reasoning?: Reasoning
   message?: string
-  targets?: CompareTarget[]
   budget?: Budget
 }
 export const estimateAnalysis = (req: EstimateRequest, o: Sig = {}, client?: V1Client) => c(client).post("/analysis/estimate", req, T.estimateEnvelope, o)
@@ -93,6 +95,7 @@ export interface ExplainRequest {
   provider_id: string
   model?: string
   mode?: Mode
+  reasoning?: Reasoning
   approval_id?: string
   budget?: Budget
 }
@@ -103,6 +106,7 @@ export interface ChatRequest {
   provider_id: string
   model?: string
   mode?: Mode
+  reasoning?: Reasoning
   approval_id?: string
   budget?: Budget
 }
@@ -110,15 +114,6 @@ export const postChat = (investigationId: string, req: ChatRequest, client?: V1C
   c(client).post(`/investigations/${encodeURIComponent(investigationId)}/chat`, req, T.chatAccepted)
 export const listChat = (investigationId: string, q: PageQ, o: Sig = {}, client?: V1Client) =>
   c(client).get(`/investigations/${encodeURIComponent(investigationId)}/chat`, T.paged(T.chatMessage), { ...o, query: q })
-
-export interface CompareRequest {
-  investigation_id: string
-  targets: CompareTarget[]
-  mode?: Mode
-  approval_id?: string
-  budget?: Budget
-}
-export const compareModels = (req: CompareRequest, client?: V1Client) => c(client).post("/analysis/compare-models", req, T.accepted)
 
 export const getAnalysis = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/analysis/${encodeURIComponent(id)}`, T.analysis, o)
 export const listAnalyses = (q: PageQ & { investigation_id?: string; kind?: (typeof T.AI_KINDS)[number] }, o: Sig = {}, client?: V1Client) =>
@@ -141,6 +136,12 @@ export interface ResearchRequest {
 export const startResearch = (req: ResearchRequest, client?: V1Client) => c(client).post("/analysis/research", req, T.researchAccepted)
 export const getResearch = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/analysis/research/${encodeURIComponent(id)}`, T.research, o)
 export const getIntelSource = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/intelligence/sources/${encodeURIComponent(id)}`, T.intelSource, o)
+
+// ---------------------------------------------------------------- autonomous agent (docs/api/agent.md)
+export const startAgentRun = (req: { task: string; investigation_id?: string }, client?: V1Client) => c(client).post("/agent/runs", req, T.agentRunAccepted)
+export const listAgentRuns = (q: PageQ & { investigation_id?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get("/agent/runs", T.paged(T.agentRun), { ...o, query: q })
+export const getAgentRun = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/agent/runs/${encodeURIComponent(id)}`, T.agentRun, o)
 
 // ---------------------------------------------------------------- static (Agent 4, docs/api/static.md)
 
@@ -240,6 +241,7 @@ export interface AiReplayRequest {
   provider_id: string
   model?: string
   ai_mode?: Mode
+  reasoning?: Reasoning
   budget?: Budget
   approval_id?: string
 }
@@ -257,3 +259,36 @@ export const listFpReviews = (q: PageQ & { investigation_id?: string; rule_id?: 
 export const createFpReview = (req: { investigation_id?: string; decision: T.FpDecision; rule_id?: string; note?: string; evidence_refs?: string[]; supersedes?: string }, client?: V1Client) =>
   c(client).post("/fp-reviews", req, T.fpReview)
 export const getStorage = (o: Sig = {}, client?: V1Client) => c(client).get("/storage", T.storage, o)
+
+// ---------------------------------------------------------------- triage (docs/api/triage.md)
+
+/** Free-text question -> search investigation plus the `triage.search` job that gathers its hits. */
+export const startSearch = (req: { query: string; scopes?: string[] }, client?: V1Client) => c(client).post("/investigations/search", req, T.triageStarted)
+/** Folder -> folder investigation plus the `triage.folder` job (nothing in the folder is executed). */
+export const startFolder = (req: { path: string; recursive?: boolean; max_files?: number }, client?: V1Client) => c(client).post("/investigations/folder", req, T.triageStarted)
+export const runTriage = (investigationId: string, client?: V1Client) =>
+  c(client).post(`/investigations/${encodeURIComponent(investigationId)}/triage/run`, {}, T.accepted)
+export const listSearchHits = (investigationId: string, q: PageQ & { source?: string; job_id?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/investigations/${encodeURIComponent(investigationId)}/triage/hits`, T.searchHitsPage, { ...o, query: q })
+export const listFolderFiles = (
+  investigationId: string,
+  q: PageQ & { sort?: T.FileSort; order?: "asc" | "desc"; kind?: string; band?: string; job_id?: string },
+  o: Sig = {},
+  client?: V1Client,
+) => c(client).get(`/investigations/${encodeURIComponent(investigationId)}/triage/files`, T.folderFilesPage, { ...o, query: q })
+/** The terms the fixed extraction rules find in a question (no search is run). */
+export const previewTerms = (q: string, o: Sig = {}, client?: V1Client) => c(client).get("/triage/terms", T.termsPreview, { ...o, query: { q } })
+
+// ---------------------------------------------------------------- MCP server (docs/api/mcp.md)
+
+export const getMcpStatus = (o: Sig = {}, client?: V1Client) => c(client).get("/mcp/status", T.mcpStatus, o)
+export const getMcpTools = (o: Sig = {}, client?: V1Client) => c(client).get("/mcp/tools", T.mcpTools, o)
+export const getMcpConnection = (o: Sig = {}, client?: V1Client) => c(client).get("/mcp/connection", T.mcpConnection, o)
+export const rotateMcpToken = (client?: V1Client) => c(client).post("/mcp/http-token/rotate", {}, T.mcpConnection)
+export const listMcpCalls = (q: PageQ & { tool?: string; status?: string; client?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get("/mcp/calls", T.paged(T.mcpCall), { ...o, query: q })
+export const listMcpEvents = (q: PageQ & { level?: string }, o: Sig = {}, client?: V1Client) => c(client).get("/mcp/events", T.paged(T.mcpEvent), { ...o, query: q })
+export const listMcpPending = (q: PageQ & { status?: string }, o: Sig = {}, client?: V1Client) => c(client).get("/mcp/pending", T.paged(T.mcpPending), { ...o, query: q })
+export const decideMcpPending = (id: string, decision: "approve" | "deny", approvalId?: string, client?: V1Client) =>
+  c(client).post(`/mcp/pending/${encodeURIComponent(id)}/decide`, approvalId ? { decision, approval_id: approvalId } : { decision }, T.mcpPending)
+export const testMcp = (req: { tool?: string }, client?: V1Client) => c(client).post("/mcp/test", req, T.accepted)

@@ -145,6 +145,18 @@ class ArtifactServiceTests(unittest.TestCase):
             self.svc.revalidate(a["id"])
         self.assertEqual(cm.exception.details["reason"], "file_replaced")
 
+    def test_upload_streams_to_data_dir_and_registers(self):
+        data = PE_HEAD + b"payload"
+        r = self.c.request("POST", "/artifacts/upload?name=..%5Cevil%5CSample.exe", raw_body=data, headers={"Content-Type": "application/octet-stream"})
+        self.assertEqual(r.status, 201, r.body)
+        a = r.json()
+        self.assertEqual((a["sha256"], a["size"], a["format"], a["display_name"]), (hashlib.sha256(data).hexdigest(), len(data), "pe", "Sample.exe"))
+        self.assertEqual(os.path.dirname(os.path.dirname(a["path"])), os.path.join(self.env.data_dir, "uploads"))
+        again = self.c.request("POST", "/artifacts/upload?name=Sample.exe", raw_body=data, headers={"Content-Type": "application/octet-stream"})
+        self.assertEqual(again.json()["id"], a["id"])  # same bytes and name: same artifact, one file on disk
+        self.assertEqual(self.c.request("POST", "/artifacts/upload", raw_body=data).status, 415)  # JSON content type refused
+        self.assertEqual(self.c.request("POST", "/artifacts/upload", raw_body=b"", headers={"Content-Type": "application/octet-stream"}).status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

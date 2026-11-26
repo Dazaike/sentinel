@@ -45,8 +45,6 @@ class SandboxTestBase(unittest.TestCase):
         self.data_dir = os.path.join(self.tmp, "data")
         os.makedirs(self.data_dir)
         self.clock = ManualClock()
-        self.gate = mock.patch.object(safety, "CONTAINMENT_VERIFIED", True)  # test-only: opens the code gate for MockBackend
-        self.gate.start()
         self.env = None
         self.boot()
         self.art = self.c.post("/artifacts", {"path": self.sample}).json()
@@ -64,7 +62,6 @@ class SandboxTestBase(unittest.TestCase):
 
     def tearDown(self):
         self.env.__exit__(None, None, None)
-        self.gate.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # helpers
@@ -196,7 +193,7 @@ class PreflightTests(SandboxTestBase):
         self.assertEqual([c["id"] for c in pf["checks"]],
                          ["backend_health", "dedicated_session", "artifact_identity", "network_denial", "host_secrets_isolation",
                           "least_privilege", "host_mappings", "resource_limits", "collector_readiness",
-                          "containment_verification"])
+                          "execution_gate"])
         self.assertEqual(pf["artifact_sha256"], self.art["sha256"])
         self.assertEqual(self.ok(self.c.get(f"/sandbox/preflight/{pf['id']}"))["preflight"]["id"], pf["id"])
 
@@ -226,15 +223,26 @@ class PreflightTests(SandboxTestBase):
         self.assertEqual(pf["result"], "blocked")
         self.assertEqual(pf["checks"][0]["status"], "fail")
 
-    def test_containment_gate_closed_blocks_even_ready_backend(self):
-        self.gate.stop()
-        try:
-            pf = self.preflight()
-            self.assertEqual(pf["result"], "blocked")
-            self.assertEqual(pf["checks"][-1], {"id": "containment_verification", "status": "fail",
-                                                "detail": safety.EXECUTION_BLOCKER, "critical": True})
-        finally:
-            self.gate.start()
+    def test_failing_readiness_step_blocks_and_carries_a_fix_hint(self):
+        self.mock.steps = [safety.step("box_ready", "The safe box is ready", "fail", "The safe box is missing.",
+                                       safety.fix("prepare_box", "Prepare safe box", True))]
+        pf = self.preflight()
+        self.assertEqual(pf["result"], "blocked")
+        last = pf["checks"][-1]
+        self.assertEqual((last["id"], last["status"], last["detail"]), ("execution_gate", "fail", "The safe box is missing."))
+        self.assertEqual(last["fix"], {"action": "prepare_box", "label": "Prepare safe box", "needs_admin": True})
+        s = self.ok(self.c.post("/sandbox/sessions", {"preflight_id": pf["id"], "duration_s": 60, "network": "off"}), 201)
+        self.assertEqual(s["state"], "blocked")
+        self.assertFalse(s["execution_enabled"])
+
+    def test_gate_is_recomputed_at_start_time(self):
+        s = self.session()
+        apv = self.approve_start(s["id"])
+        self.mock.steps = [safety.step("engine_running", "The engine is running", "fail", "The engine stopped.")]
+        e = self.err(self.c.post(f"/sandbox/sessions/{s['id']}/start", {"approval_id": apv}), 503, "feature_unavailable")
+        self.assertEqual(e["details"]["reason"], "The engine stopped.")
+        self.assertNotIn("start", [c[0] for c in self.mock.calls])
+        self.assertEqual(self.ok(self.c.get(f"/approvals/{apv}"))["status"], "active")  # never consumed
 
     def test_policy_disabled_blocks(self):
         self.env.ctx.policy.set_enabled("sandbox.start", False)

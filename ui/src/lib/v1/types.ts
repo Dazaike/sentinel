@@ -47,7 +47,7 @@ export const SEVERITIES = ["high", "med", "low", "info"] as const
 const flag = tuple2(oneOf(SEVERITIES), str)
 
 export const INVESTIGATION_STATUSES = ["open", "in_progress", "closed"] as const
-export const TARGET_TYPES = ["process", "connection", "finding", "artifact"] as const
+export const TARGET_TYPES = ["process", "connection", "finding", "artifact", "search", "folder"] as const
 export const TRUST_CLASSES = ["machine_observation", "external_claim", "model_interpretation", "user_assertion"] as const
 export type TrustClass = (typeof TRUST_CLASSES)[number]
 
@@ -100,6 +100,8 @@ export type InvestigationTarget =
   | { type: "connection"; pid: number; proto?: "tcp" | "udp"; la?: string; lp?: number; ra?: string; rp?: number }
   | { type: "finding"; module: string; key: string }
   | { type: "artifact"; artifact_id: string }
+  | { type: "search"; query: string; scopes?: string[] }
+  | { type: "folder"; path: string; recursive?: boolean; max_files?: number }
 
 export const JOB_STATES = [
   "queued",
@@ -297,6 +299,9 @@ const budgetEcho = withDefault(
   { max_cost: null, max_tokens: null, ok: true, reason: null },
 )
 
+export const REASONING_LEVELS = ["off", "low", "medium", "high", "xhigh", "max"] as const
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
+
 const estimateFields = {
   operation: withDefault(str, "explain"),
   mode: withDefault(nullable(str), null),
@@ -323,15 +328,16 @@ const estimateFields = {
   available: withDefault(bool, true),
   unavailable_reason: withDefault(nullable(str), null),
   transfer_preview: withDefault(nullable(transferPreview), null),
+  /** Reasoning level of the estimate and the token allowance it adds to the output cap. */
+  reasoning: withDefault(obj({ level: withDefault(oneOf(REASONING_LEVELS), "off"), effort: withDefault(nullable(str), null), allowance_tokens: withDefault(int, 0) }), {
+    level: "off",
+    effort: null,
+    allowance_tokens: 0,
+  }),
   limitations,
 }
 
-/** Single-target estimate (explain/chat, and each compare target). */
-export const targetEstimate = obj(estimateFields)
-export type TargetEstimate = Infer<typeof targetEstimate>
-
-/** Compare estimates add `targets` (one estimate per target) and may have `locality: "mixed"`. */
-export const estimate = obj({ ...estimateFields, targets: withDefault(arr(targetEstimate), []) })
+export const estimate = obj(estimateFields)
 export type Estimate = Infer<typeof estimate>
 export const estimateEnvelope = obj({ estimate })
 
@@ -369,21 +375,25 @@ export type Verdict = Infer<typeof verdict>
 export const chatAnswer = obj({ answer: str, evidence_refs: refs, unknowns: withDefault(strs, []) })
 export type ChatAnswer = Infer<typeof chatAnswer>
 
-const compareValue = obj({ analysis_id: str, provider_id: withDefault(nullable(str), null), model: withDefault(nullable(str), null), value: unknownValue })
-export const compareSummary = obj({
-  comparison_id: withDefault(nullable(str), null),
-  analyses: strs,
-  agreement: bool,
-  disagreements: withDefault(arr(obj({ field: str, values: arr(compareValue) })), []),
-  failed: withDefault(
-    arr(obj({ provider_id: str, model: withDefault(nullable(str), null), code: str, reason: withDefault(nullable(str), null), analysis_id: withDefault(nullable(str), null) })),
-    [],
-  ),
-  targets: withDefault(arr(obj({ provider_id: str, model: withDefault(nullable(str), null), locality: withDefault(nullable(str), null) })), []),
-  note: withDefault(str, ""),
+/**
+ * What happened to the requested reasoning level, plus the reasoning text the model returned. `text` is untrusted
+ * model output: render it as escaped text, never use it for validation, approvals or prompts.
+ */
+export const reasoningRecord = obj({
+  requested: withDefault(oneOf(REASONING_LEVELS), "off"),
+  /** True when the `reasoning_effort` parameter was actually sent to the provider. */
+  applied: withDefault(bool, false),
+  effort: withDefault(nullable(str), null),
+  /** Why a requested level was not applied, e.g. `provider_rejected_parameter`. */
+  reason: withDefault(nullable(str), null),
+  text: withDefault(nullable(str), null),
+  text_truncated: withDefault(bool, false),
+  tokens: withDefault(nullable(int), null),
 })
-export type CompareSummary = Infer<typeof compareSummary>
+export type ReasoningRecord = Infer<typeof reasoningRecord>
+const NO_REASONING: ReasoningRecord = { requested: "off", applied: false, effort: null, reason: null, text: null, text_truncated: false, tokens: null }
 
+/** `ai.compare` is legacy: Compare Models was removed, but stored comparisons are still listed and must stay loadable. */
 export const AI_KINDS = ["ai.explain", "ai.chat", "ai.compare"] as const
 export const analysis = obj({
   id: str,
@@ -401,6 +411,7 @@ export const analysis = obj({
   config_digest: withDefault(nullable(str), null),
   cached: withDefault(bool, false),
   cache_source_id: withDefault(nullable(str), null),
+  reasoning: withDefault(reasoningRecord, NO_REASONING),
   usage: withDefault(
     nullable(
       obj({
@@ -414,7 +425,7 @@ export const analysis = obj({
     ),
     null,
   ),
-  /** Kind-specific: Verdict (ai.explain), ChatAnswer (ai.chat), CompareSummary (ai.compare). Parsed by `analysisResult`. */
+  /** Kind-specific: Verdict (ai.explain), ChatAnswer (ai.chat); legacy ai.compare summaries are not interpreted. Parsed by `analysisResult`. */
   result: withDefault(unknownValue, null),
   failure: withDefault(nullable(obj({ code: str, message: withDefault(str, "") })), null),
   validation: withDefault(
@@ -450,7 +461,6 @@ export type Analysis = Infer<typeof analysis>
 export type AnalysisResult =
   | { kind: "verdict"; value: Verdict }
   | { kind: "chat"; value: ChatAnswer }
-  | { kind: "compare"; value: CompareSummary }
   | { kind: "none" }
   | { kind: "invalid"; error: string }
 
@@ -459,7 +469,7 @@ export function analysisResult(a: Pick<Analysis, "kind" | "result">): AnalysisRe
   if (a.result === null || a.result === undefined) return { kind: "none" }
   try {
     if (a.kind === "ai.chat") return { kind: "chat", value: parse(chatAnswer, a.result, "$.result") }
-    if (a.kind === "ai.compare") return { kind: "compare", value: parse(compareSummary, a.result, "$.result") }
+    if (a.kind === "ai.compare") return { kind: "none" }
     return { kind: "verdict", value: parse(verdict, a.result, "$.result") }
   } catch (e) {
     if (e instanceof InvalidResponseError) return { kind: "invalid", error: e.message }
@@ -484,6 +494,8 @@ export const chatMessage = obj({
   /** Assistant answers; validated at render with `chatAnswer`. */
   answer: withDefault(unknownValue, null),
   limitations,
+  /** Reasoning of the analysis that answered (assistant messages only). */
+  reasoning: withDefault(nullable(reasoningRecord), null),
 })
 export type ChatMessage = Infer<typeof chatMessage>
 export const chatAccepted = obj({ job, estimate: withDefault(unknownValue, null), message_id: str })
@@ -508,8 +520,8 @@ export type Usage = Infer<typeof usage>
 
 // ---------------------------------------------------------------- Intel (Agent 3, docs/api/intel.md §3)
 
-/** Indicator types the UI offers for lookup (`text` exists server-side but is never sent anywhere). */
-export const INDICATOR_TYPES = ["sha256", "domain", "ip", "url"] as const
+/** Indicator types the UI offers for lookup: evidence yields the first four; `text` is a typed web-search query. */
+export const INDICATOR_TYPES = ["sha256", "domain", "ip", "url", "text"] as const
 export type IndicatorType = (typeof INDICATOR_TYPES)[number]
 export interface Indicator {
   type: IndicatorType
@@ -581,6 +593,23 @@ export const research = obj({
 })
 export type Research = Infer<typeof research>
 export const researchAccepted = obj({ job, estimate: withDefault(unknownValue, null), research_id: str })
+
+export const AGENT_RUN_STATES = ["queued", "running", "completed", "failed", "cancelled", "interrupted"] as const
+export const agentRun = obj({
+  id: str,
+  investigation_id: withDefault(nullable(str), null),
+  task: str,
+  status: oneOf(AGENT_RUN_STATES),
+  job_id: withDefault(nullable(str), null),
+  output: withDefault(str, ""),
+  exit_code: withDefault(nullable(int), null),
+  error: withDefault(nullable(str), null),
+  created_at: str,
+  updated_at: str,
+  finished_at: withDefault(nullable(str), null),
+})
+export type AgentRun = Infer<typeof agentRun>
+export const agentRunAccepted = obj({ job, run_id: str })
 
 export const intelSource = obj({
   id: str,
@@ -1124,9 +1153,16 @@ export type Comparison = Infer<typeof comparison>
 
 // ---------------------------------------------------------------- Sandbox (Agent 7, docs/api/sandbox.md)
 
-export const sandboxCheck = obj({ id: str, status: str, detail: withDefault(str, ""), critical: optional(bool) })
+/** Machine-readable hint the UI turns into a button (backend `safety.fix`). */
+export const FIX_ACTIONS = ["install_sandboxie", "start_services", "prepare_box", "accept_limits", "run_as_admin"] as const
+export const sandboxFix = obj({ action: str, label: withDefault(str, ""), needs_admin: withDefault(bool, false) })
+export type SandboxFix = Infer<typeof sandboxFix>
+export const sandboxCheck = obj({ id: str, status: str, detail: withDefault(str, ""), critical: optional(bool), fix: optional(nullable(sandboxFix)) })
 export type SandboxCheck = Infer<typeof sandboxCheck>
-export const BACKEND_STATUSES = ["unavailable", "detected_unverified", "verified"] as const
+/** One live readiness step: installed → engine_running → box_ready → limits_accepted (+ `policy` when the owner disabled starting). */
+export const sandboxStep = obj({ id: str, title: withDefault(str, ""), status: str, detail: withDefault(str, ""), fix: optional(nullable(sandboxFix)) })
+export type SandboxStep = Infer<typeof sandboxStep>
+export const BACKEND_STATUSES = ["unavailable", "not_supported", "needs_setup", "disabled", "ready"] as const
 export const sandboxBackend = obj({
   id: str,
   name: str,
@@ -1135,6 +1171,8 @@ export const sandboxBackend = obj({
   status: oneOf(BACKEND_STATUSES),
   execution_enabled: bool,
   execution_blocker: optStr,
+  execution_fix: optional(nullable(sandboxFix)),
+  readiness: withDefault(obj({ ready: bool, steps: arr(sandboxStep) }), { ready: false, steps: [] }),
   isolation_model: str,
   production: withDefault(bool, true),
   network_policy: withDefault(str, "off"),
@@ -1146,17 +1184,24 @@ export const sandboxBackend = obj({
 export type SandboxBackend = Infer<typeof sandboxBackend>
 const availability = obj({ available: bool, reason: optStr })
 export const sandboxStatus = obj({
-  execution: availability,
-  containment_verified: bool,
-  release_blockers: withDefault(arr(obj({ id: str, title: str, detail: withDefault(str, "") })), []),
+  execution: obj({ available: bool, reason: optStr, fix: optional(nullable(sandboxFix)) }),
+  /** The backend that can run files, with its live setup checklist (null when no backend can run files). */
+  setup: withDefault(nullable(obj({ backend_id: str, name: withDefault(str, ""), ready: bool, steps: arr(sandboxStep), setup_steps: withDefault(strs, []) })), null),
   network_policy: str,
   simulated_internet: withDefault(nullable(availability), null),
   public_internet: withDefault(nullable(availability), null),
+  limitations: withDefault(strs, []),
   limits: obj({ min_duration_s: int, max_duration_s: int, preflight_ttl_s: withDefault(int, 600), timeout_behaviors: withDefault(strs, ["stop_session"]) }),
   backends: withDefault(strs, []),
   sessions: obj({ by_state: withDefault(record(int), {}), active: withDefault(int, 0), unreconciled: withDefault(arr(unknownValue), []) }),
 })
 export type SandboxStatus = Infer<typeof sandboxStatus>
+/** `POST /sandbox/setup/*`: HTTP 200 even when the step could not complete (`setup.ok` false + a plain message). */
+export const sandboxSetupResult = obj({
+  setup: obj({ backend_id: str, step: str, ok: bool, message: withDefault(str, ""), needs_admin: withDefault(bool, false) }),
+  status: sandboxStatus,
+})
+export type SandboxSetupResult = Infer<typeof sandboxSetupResult>
 export const preflight = obj({
   id: str,
   backend_id: str,
@@ -1545,3 +1590,221 @@ export const exportResult = obj({
   limitations,
 })
 export type ExportResult = Infer<typeof exportResult>
+
+// ---------------------------------------------------------------- triage (docs/api/triage.md)
+
+export const HIT_SOURCES = ["process", "connection", "scan_module", "artifact", "file"] as const
+export type HitSource = (typeof HIT_SOURCES)[number]
+
+/** What a search hit points at: the first four are `POST /investigations` targets as given; `file` and `folder` need a step first. */
+export type HitTarget =
+  | { type: "process"; pid: number; start?: string }
+  | { type: "connection"; pid: number; proto?: "tcp" | "udp"; la?: string; lp?: number; ra?: string; rp?: number }
+  | { type: "finding"; module: string; key: string }
+  | { type: "artifact"; artifact_id: string }
+  | { type: "file"; path: string }
+  | { type: "folder"; path: string }
+
+/** Only `type` is checked here; the server validates the rest when the target is used. */
+const hitTarget: Check<HitTarget> = (v, p) => {
+  obj({ type: oneOf(["process", "connection", "finding", "artifact", "file", "folder"] as const) })(v, p)
+  return v as HitTarget
+}
+
+export const searchHit = obj({
+  id: str,
+  source: oneOf(HIT_SOURCES),
+  kind: str,
+  title: str,
+  detail: withDefault(str, ""),
+  matched: withDefault(strs, [] as string[]),
+  score: int,
+  severity: withDefault(nullable(oneOf(SEVERITIES)), null),
+  target: nullable(hitTarget),
+  file_path: optStr,
+  artifact_id: optStr,
+  created_at: str,
+})
+export type SearchHit = Infer<typeof searchHit>
+
+export const searchHitsPage = obj({
+  items: arr(searchHit),
+  page: pageInfo,
+  job: withDefault(nullable(job), null),
+  source_counts: withDefault(record(int), {}),
+  limitations,
+})
+export type SearchHitsPage = Infer<typeof searchHitsPage>
+
+export const FILE_KINDS = ["pe", "script", "archive", "elf", "other"] as const
+export const FILE_BANDS = ["high", "medium", "low", "none"] as const
+export type FileBand = (typeof FILE_BANDS)[number]
+export const FILE_SORTS = ["score", "path", "size", "kind", "name"] as const
+export type FileSort = (typeof FILE_SORTS)[number]
+
+export const triageFactor = obj({ id: str, points: int, label: str, evidence: withDefault(record(unknownValue), {}) })
+export type TriageFactor = Infer<typeof triageFactor>
+
+export const folderFile = obj({
+  id: str,
+  path: str,
+  rel_path: str,
+  name: str,
+  kind: oneOf(FILE_KINDS),
+  size: int,
+  modified: optStr,
+  sha256: optStr,
+  artifact_id: optStr,
+  status: str,
+  score: int,
+  band: oneOf(FILE_BANDS),
+  factors: arr(triageFactor),
+  analysis: withDefault(unknownValue, null),
+  note: optStr,
+  evidence_id: optStr,
+})
+export type FolderFile = Infer<typeof folderFile>
+
+export const folderFilesPage = obj({
+  items: arr(folderFile),
+  page: pageInfo,
+  job: withDefault(nullable(job), null),
+  band_counts: withDefault(record(int), {}),
+  limitations,
+})
+export type FolderFilesPage = Infer<typeof folderFilesPage>
+
+/** `POST /investigations/search|folder` -> 202: the new investigation and the job that fills it. */
+export const triageStarted = obj({ investigation: investigation, job, estimate: withDefault(unknownValue, null) })
+export type TriageStarted = Infer<typeof triageStarted>
+
+export const termsPreview = obj({
+  terms: arr(obj({ kind: str, value: str })),
+  dropped: withDefault(int, 0),
+  max_terms: withDefault(int, 12),
+  limitations,
+})
+export type TermsPreview = Infer<typeof termsPreview>
+
+// ---------------------------------------------------------------- MCP server (docs/api/mcp.md)
+
+export const MCP_TIERS = ["read_only", "investigation", "remediation"] as const
+export type McpTier = (typeof MCP_TIERS)[number]
+export const MCP_PROFILE_LABEL: Record<McpTier, string> = { read_only: "Read only", investigation: "Investigation", remediation: "Remediation" }
+
+const mcpClient = obj({
+  name: str,
+  version: nullable(str),
+  transport: oneOf(["stdio", "http"] as const),
+  session_id: nullable(str),
+  first_seen: str,
+  last_seen: str,
+  calls: int,
+})
+export const mcpStatus = obj({
+  enabled: bool,
+  sdk: obj({ installed: bool, version: nullable(str) }),
+  profile: oneOf(MCP_TIERS),
+  agent_profile: oneOf(MCP_TIERS),
+  transports: obj({
+    stdio: obj({ seen: bool, last_seen: nullable(str), pid: nullable(int) }),
+    http: obj({
+      enabled: bool,
+      port: int,
+      running: bool,
+      pid: nullable(int),
+      started_at: nullable(str),
+      uptime_s: nullable(int),
+      url: str,
+      last_seen: nullable(str),
+      reason: nullable(str),
+    }),
+  }),
+  counts: obj({ calls_24h: int, errors_24h: int, denied_24h: int, pending: int }),
+  clients: arr(mcpClient),
+  startup_note: withDefault(nullable(str), null),
+})
+export type McpStatus = Infer<typeof mcpStatus>
+
+export const mcpTool = obj({
+  name: str,
+  tier: oneOf(MCP_TIERS),
+  title: str,
+  description: str,
+  long_running: bool,
+  timeout_s: int,
+  needs_approval: nullable(str),
+  effective: obj({ allowed: bool, reason: nullable(str) }),
+  disabled: bool,
+  remediation_enabled: bool,
+})
+export type McpTool = Infer<typeof mcpTool>
+export const mcpTools = obj({
+  items: arr(mcpTool),
+  enabled: bool,
+  profile: oneOf(MCP_TIERS),
+  agent_profile: oneOf(MCP_TIERS),
+})
+
+const mcpSnippet = obj({ label: str, language: str, text: str, target: str, note: withDefault(str, "") })
+export const mcpConnection = obj({
+  python: str,
+  script: str,
+  root: str,
+  sentinel_port: int,
+  stdio: obj({ command: str, args: arr(str), cwd: str, env: record(str) }),
+  http: obj({ enabled: bool, port: int, url: str, token: nullable(str), token_set: bool, reason: nullable(str) }),
+  snippets: obj({ omp: arr(mcpSnippet), claude_code: arr(mcpSnippet), codex: arr(mcpSnippet), generic: arr(mcpSnippet) }),
+})
+export type McpConnection = Infer<typeof mcpConnection>
+
+export const MCP_CALL_STATUSES = ["running", "ok", "error", "denied", "approval_required", "cancelled", "timeout", "interrupted"] as const
+export const mcpCall = obj({
+  id: str,
+  ts: str,
+  client_name: str,
+  client_version: nullable(str),
+  transport: str,
+  session_id: nullable(str),
+  tool: str,
+  tier: nullable(str),
+  profile: nullable(str),
+  status: oneOf(MCP_CALL_STATUSES),
+  args: withDefault(unknownValue, {}),
+  result_preview: nullable(str),
+  summary: nullable(str),
+  error_code: nullable(str),
+  duration_ms: nullable(int),
+  finished_at: nullable(str),
+})
+export type McpCall = Infer<typeof mcpCall>
+
+export const mcpEvent = obj({ id: int, ts: str, level: oneOf(["info", "warn", "error"] as const), source: str, message: str })
+export type McpEvent = Infer<typeof mcpEvent>
+
+export const mcpPending = obj({
+  id: str,
+  tool: str,
+  tier: nullable(str),
+  title: str,
+  args: withDefault(unknownValue, {}),
+  args_digest: str,
+  approval_request: withDefault(nullable(approvalRequest), null),
+  approval_id: nullable(str),
+  status: oneOf(["pending", "approved", "denied", "consumed", "expired"] as const),
+  client_name: str,
+  created_at: str,
+  decided_at: nullable(str),
+  consumed_at: nullable(str),
+  expires_at: nullable(str),
+})
+export type McpPending = Infer<typeof mcpPending>
+
+export const mcpTestStep = obj({ name: str, ok: bool, ms: num, detail: withDefault(str, "") })
+export const mcpTestResult = obj({
+  ok: bool,
+  steps: arr(mcpTestStep),
+  tools_listed: withDefault(nullable(int), null),
+  tool_result_preview: withDefault(nullable(str), null),
+})
+export type McpTestResult = Infer<typeof mcpTestResult>

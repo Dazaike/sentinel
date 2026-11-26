@@ -6,6 +6,7 @@ import {
   cacheState,
   extractIndicators,
   formatCost,
+  describeReasoning,
   formatSeconds,
   formatTokens,
   isPublicIPv4,
@@ -35,6 +36,16 @@ describe("estimates", () => {
     expect(formatSeconds(null)).toBe("unknown")
     expect(formatSeconds(30)).toBe("about 30 s")
     expect(formatSeconds(600)).toBe("about 10 min")
+  })
+})
+
+describe("reasoning", () => {
+  test("states are told apart: off, ignored by the provider, applied (with or without text)", () => {
+    const base = { requested: "high" as const, applied: true, effort: "high", reason: null, text: null, text_truncated: false, tokens: null }
+    expect(describeReasoning({ ...base, requested: "off", applied: false, effort: null }).status).toBe("off")
+    expect(describeReasoning({ ...base, applied: false, reason: "provider_rejected_parameter" })).toMatchObject({ status: "ignored", level: "High" })
+    expect(describeReasoning(base).note).toContain("Not provided by this model")
+    expect(describeReasoning({ ...base, text: "x" })).toMatchObject({ status: "applied", hasText: true })
   })
 })
 

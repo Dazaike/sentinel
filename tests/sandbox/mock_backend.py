@@ -15,7 +15,6 @@ class MockBackend(SandboxBackend):
     isolation_model = "test_double"
     production = False
     supports_execution = True
-    containment_verified = True
     collector_name = "mock-collector"
     collector_version = "1"
 
@@ -27,6 +26,7 @@ class MockBackend(SandboxBackend):
         self.feeds = {}
         self.lost = {}
         self.healthy = True
+        self.steps = []
         self.fail_start = self.fail_stop = self.raise_on_checks = False
         self.cov = {c: "observed" for c in CATEGORIES}
         self.cov["module"] = "partial"
@@ -34,6 +34,9 @@ class MockBackend(SandboxBackend):
     def inspect(self):
         return {"installed": True, "version": "0.0-test", "checks": [check("installed", "pass", "test double")],
                 "limitations": ["test double; never executes anything"], "details": {}}
+
+    def readiness(self):
+        return list(self.steps)
 
     def config_snapshot(self):
         return dict(self.config)

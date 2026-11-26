@@ -17,13 +17,25 @@ export const fxCloudProvider = fxProviders.find((p) => p.locality === "cloud")!
 export const fxEstimateLocal = parse(T.estimateEnvelope, body("ai_estimate_local")).estimate
 export const fxEstimateCloud = parse(T.estimateEnvelope, body("ai_estimate_cloud")).estimate
 export const fxEstimateChatCloud = parse(T.estimateEnvelope, body("ai_estimate_chat_cloud")).estimate
-export const fxEstimateCompare = parse(T.estimateEnvelope, body("ai_estimate_compare")).estimate
 export const fxAnalysis = parse(T.analysis, body("ai_analysis_explain"))
-export const fxCompareAnalysis = parse(T.analysis, body("ai_analysis_compare"))
+/** A stored legacy `ai.compare` analysis: Compare Models was removed but old rows must keep loading. */
+export const fxLegacyCompareAnalysis = parse(T.analysis, body("ai_analysis_compare"))
 export const fxAnalyses = parse(T.paged(T.analysis), body("ai_analysis_list")).items
-export const fxCompareJob = parse(T.job, body("ai_compare_job"))
 export const fxChat = parse(T.paged(T.chatMessage), body("ai_chat_list")).items
 export const fxUsage = parse(T.usage, body("ai_usage"))
+
+/** Synthetic reasoning records (the captured analyses predate reasoning levels and read as `off`). */
+export const fxReasoningShown: T.ReasoningRecord = {
+  requested: "high",
+  applied: true,
+  effort: "high",
+  reason: null,
+  text: "First <b>check</b> the signature.\nThen the path.",
+  text_truncated: false,
+  tokens: 321,
+}
+export const fxReasoningNotProvided: T.ReasoningRecord = { ...fxReasoningShown, text: null, tokens: null }
+export const fxReasoningIgnored: T.ReasoningRecord = { ...fxReasoningShown, applied: false, effort: null, reason: "provider_rejected_parameter", text: null, tokens: null }
 
 /** A verdict that carries a model proposal (the captured analysis has none). */
 export const fxVerdictWithProposal: T.Verdict = {

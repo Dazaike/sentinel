@@ -24,6 +24,7 @@ COMPARE_SCHEMA = {"type": "object", "additionalProperties": False, "properties":
 REPLAY_SCHEMA = {"type": "object", "required": ["mode"], "additionalProperties": False, "properties": {
     "mode": {"enum": ["rules", "ai"]}, "provider_id": {"type": "string", "maxLength": 100},
     "model": {"type": "string", "maxLength": 200}, "ai_mode": {"enum": ["quick", "deep"]}, "approval_id": APPROVAL_ID,
+    "reasoning": {"enum": ["off", "low", "medium", "high", "xhigh", "max"]},
     "budget": {"type": "object", "additionalProperties": False, "properties": {
         "max_cost": {"type": ["number", "null"], "minimum": 0}, "max_tokens": {"type": ["integer", "null"], "minimum": 1}}}}}
 EXPORT_SCHEMA = {"type": "object", "required": ["format"], "additionalProperties": False, "properties": {

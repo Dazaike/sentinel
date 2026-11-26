@@ -14,6 +14,18 @@ MAX_ATTEMPTS = 2  # first attempt + one bounded retry on invalid JSON
 HEURISTIC = "tokens = 3 + sum(4 + ceil(chars / 4)) over messages"
 
 
+REASONING_LEVELS = ("off", "low", "medium", "high", "xhigh", "max")
+# Extra output tokens reserved per level for hidden reasoning (documented in docs/api/ai.md).
+REASONING_ALLOWANCE = {"off": 0, "low": 1024, "medium": 4096, "high": 8192, "xhigh": 16384, "max": 32768}
+# Value of the ``reasoning_effort`` request parameter per level (``off``: parameter omitted). ``max`` has no separate
+# OpenAI-compatible value; it sends the highest one (``xhigh``) and differs only by its larger token allowance.
+REASONING_EFFORT = {"off": None, "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
+
+
+def normalize_reasoning(level):
+    return level if level in REASONING_LEVELS else "off"
+
+
 def count_tokens(messages):
     return PER_REQUEST + sum(PER_MESSAGE + math.ceil(len(m.get("content") or "") / CHARS_PER_TOKEN) for m in messages)
 

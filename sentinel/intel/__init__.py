@@ -32,8 +32,6 @@ def features(ctx):
         "intel.lookup": {"available": True, "enabled": out_on and bool(remote),
                          "reason": ("ready: " + ", ".join(remote)) if out_on and remote else
                          ("network.outbound_enabled is false" if not out_on else "no remote provider is enabled with an API key")},
-        "intel.general_search": {"available": False, "enabled": False,
-                                 "reason": "no general research/vendor search provider is configured; queries are reported unsupported"},
         "intel.binary_upload": {"available": False, "enabled": False,
                                 "reason": "binary upload is not implemented and the intel.binary_upload action is locked; "
                                           "only hashes and public network indicators are ever sent"},

@@ -6,13 +6,11 @@ INVESTIGATION_ID = {"type": "string", "pattern": r"^inv_[0-9a-f]{28}\Z"}
 APPROVAL_ID = {"type": "string", "pattern": r"^apv_[0-9a-f]{28}\Z"}
 MODEL = {"type": "string", "pattern": r"^[A-Za-z0-9._:/@+-]{1,200}\Z"}
 MODE = {"enum": ["quick", "deep"]}
+REASONING = {"enum": ["off", "low", "medium", "high", "xhigh", "max"]}
 MESSAGE = {"type": "string", "minLength": 1, "maxLength": 4000}
 BUDGET = {"type": "object", "additionalProperties": False,
           "properties": {"max_cost": {"type": ["number", "null"], "minimum": 0, "maximum": 10000},
                          "max_tokens": {"type": ["integer", "null"], "minimum": 1, "maximum": 10_000_000}}}
-TARGET = {"type": "object", "required": ["provider_id"], "additionalProperties": False,
-          "properties": {"provider_id": PROVIDER_ID, "model": MODEL}}
-TARGETS = {"type": "array", "minItems": 2, "maxItems": 4, "items": TARGET}
 PRICE = {"type": ["number", "null"], "minimum": 0, "maximum": 100000}
 # API keys go into an HTTP header: printable ASCII only (no spaces, CR/LF or other control characters), bounded length.
 # \Z, not $: the validator uses re.search and $ would accept a trailing newline.
@@ -39,28 +37,23 @@ PROVIDER = {
 EMPTY = {"type": "object", "additionalProperties": False}
 ESTIMATE = {
     "type": "object", "required": ["investigation_id"], "additionalProperties": False,
-    "properties": {"investigation_id": INVESTIGATION_ID, "operation": {"enum": ["explain", "chat", "compare"]},
-                   "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE, "message": MESSAGE, "targets": TARGETS,
+    "properties": {"investigation_id": INVESTIGATION_ID, "operation": {"enum": ["explain", "chat"]},
+                   "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE, "reasoning": REASONING, "message": MESSAGE,
                    "budget": BUDGET},
 }
 EXPLAIN = {
     "type": "object", "required": ["investigation_id", "provider_id"], "additionalProperties": False,
     "properties": {"investigation_id": INVESTIGATION_ID, "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE,
-                   "approval_id": APPROVAL_ID, "budget": BUDGET},
+                   "reasoning": REASONING, "approval_id": APPROVAL_ID, "budget": BUDGET},
 }
 CHAT = {
     "type": "object", "required": ["message", "provider_id"], "additionalProperties": False,
-    "properties": {"message": MESSAGE, "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE, "approval_id": APPROVAL_ID,
-                   "budget": BUDGET},
-}
-COMPARE = {
-    "type": "object", "required": ["investigation_id", "targets"], "additionalProperties": False,
-    "properties": {"investigation_id": INVESTIGATION_ID, "targets": TARGETS, "mode": MODE, "approval_id": APPROVAL_ID,
-                   "budget": BUDGET},
+    "properties": {"message": MESSAGE, "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE, "reasoning": REASONING,
+                   "approval_id": APPROVAL_ID, "budget": BUDGET},
 }
 # params of POST /approvals {action: "ai.cloud_transfer", target: {investigation_id}, params: ...}
 APPROVAL_PARAMS = {
     "type": "object", "required": ["operation"], "additionalProperties": False,
-    "properties": {"operation": {"enum": ["explain", "chat", "compare"]}, "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE,
-                   "message": MESSAGE, "targets": TARGETS, "budget": BUDGET},
+    "properties": {"operation": {"enum": ["explain", "chat"]}, "provider_id": PROVIDER_ID, "model": MODEL, "mode": MODE,
+                   "reasoning": REASONING, "message": MESSAGE, "budget": BUDGET},
 }

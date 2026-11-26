@@ -32,9 +32,11 @@ import {
 import { formatCost, formatTokens } from "@/lib/v1/present"
 import type { AiProvider, IntelProvider, Job, Tool } from "@/lib/v1/types"
 import { GhidraSection } from "@/features/deep/GhidraSettings"
+import { McpSection } from "./mcp/McpSection"
 import { providerBody } from "./providerBody"
 
 const OUTBOUND = "network.outbound_enabled"
+const AGENT = "agent.enabled"
 
 /** Missing feature package (404 on its list endpoint) or a disabled feature: show why, not an error. */
 function featureGate(q: Query<unknown>, title: string, pkg: string) {
@@ -87,6 +89,58 @@ function NetworkSection() {
               send anything by itself: every request is started by you and needs your approval of the exact data. Local AI endpoints on this PC are not
               affected. Existing monitoring behaviour (reverse DNS of remote addresses, the Autoruns VirusTotal check and the Microsoft Safety Scanner
               download when you run those scans) is unchanged by this switch.
+            </p>
+            {item.description && <p className="mt-1 text-[11px] text-muted-foreground">{item.description}</p>}
+          </>
+        )}
+        {act.error && <ErrorNotice error={act.error} />}
+      </div>
+    </section>
+  )
+}
+
+function AgentSection() {
+  const { confirm } = useDialogs()
+  const s = useV1Query("settings", (signal) => getSettings({ signal }))
+  const act = useAction()
+  const item = s.data?.items.find((i) => i.key === AGENT)
+  const on = item?.value === true
+  const toggle = async (v: boolean) => {
+    if (
+      v &&
+      !(await confirm({
+        title: "Allow the autonomous agent?",
+        description:
+          "Agent runs you start can use shell commands, edit or delete files, stop processes and browse the web on this PC with no further approval. Investigation evidence can contain text written by malware, which may try to steer the agent. Sentinel's other approvals do not apply to the agent.",
+        action: "Allow",
+      }))
+    )
+      return
+    await act.run(async () => {
+      await setSetting(AGENT, v, s.data!.revision)
+      s.reload()
+    })
+  }
+  if (s.data && !item) return null // agent package not installed in this build
+  return (
+    <section aria-labelledby="set-agent">
+      <SectionTitle className="mt-6">
+        <span id="set-agent">Autonomous agent</span>
+      </SectionTitle>
+      <div className="rounded-lg border bg-panel px-4 py-3">
+        {s.loading && !s.data && <Loading />}
+        {s.error && <ErrorNotice error={s.error} onRetry={s.reload} />}
+        {item && (
+          <>
+            <label className="flex items-center gap-3 text-[13px]">
+              <Switch checked={on} disabled={act.busy} onCheckedChange={toggle} aria-describedby="set-agent-hint" />
+              Allow the autonomous agent to act on this PC
+              {act.busy && <Spinner className="size-3.5" />}
+              <Tag tone={on ? "high" : "ok"}>{on ? "on" : "off"}</Tag>
+            </label>
+            <p id="set-agent-hint" className="mt-2 max-w-3xl text-xs text-muted-foreground">
+              Off by default. An agent run uses shell commands, file edits and web search on this PC with no per-action approval, and evidence can contain
+              text written by malware that tries to steer it. Agent runs are started from the Agent tab of an investigation and can be stopped there.
             </p>
             {item.description && <p className="mt-1 text-[11px] text-muted-foreground">{item.description}</p>}
           </>
@@ -807,8 +861,12 @@ function FeaturesSection() {
 export function SettingsView() {
   return (
     <div className="h-full overflow-auto px-6 pt-5 pb-10">
-      <PageTitle title="Settings">Network access, AI providers, intelligence sources and optional local tools for investigations. Live monitoring is not affected.</PageTitle>
+      <PageTitle title="Settings">
+        Network access, the autonomous agent, the MCP server, AI providers, intelligence sources and optional local tools for investigations. Live monitoring is not affected.
+      </PageTitle>
       <NetworkSection />
+      <AgentSection />
+      <McpSection />
       <AiProvidersSection />
       <IntelSection />
       <UsageSection />

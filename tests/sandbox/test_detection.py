@@ -8,7 +8,9 @@ import unittest
 from unittest import mock
 
 from sentinel.sandbox import probe as probe_mod
-from sentinel.sandbox.backends import SBIE_DRIVER, SBIE_SERVICE, SBIE_UNINSTALL, SandboxiePlusBackend, WindowsSandboxBackend
+from sentinel.sandbox.backends import WindowsSandboxBackend
+from sentinel.sandbox.host import RunResult
+from sentinel.sandbox.sandboxie import SBIE_DRIVER, SBIE_SERVICE, SBIE_UNINSTALL, SandboxiePlusBackend
 from sentinel.sandbox.probe import HostProbe, parse_file_version
 
 SBIE_DIR = "C:\\Program Files\\Sandboxie-Plus"
@@ -47,7 +49,7 @@ class FakeProbe:
 def sbie_files(version=(1, 15, 2, 3)):
     return {os.path.join(SBIE_DIR, "SbieSvc.exe"): pe_with_version(*version),
             os.path.join(SBIE_DIR, "SbieDrv.sys"): b"MZ driver fixture",
-            os.path.join(SBIE_DIR, "Start.exe"): b"MZ"}
+            os.path.join(SBIE_DIR, "Start.exe"): b"MZ", os.path.join(SBIE_DIR, "SbieIni.exe"): b"MZ"}
 
 
 def checks(info):
@@ -63,27 +65,55 @@ class VersionParserTests(unittest.TestCase):
         self.assertEqual(parse_file_version(bogus + pe_with_version(1, 2, 3, 4)), "1.2.3.4")  # skips bad struct version
 
 
+class InertRunner:
+    """Answers every command with a failure and records it: detection tests need no running engine."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, argv, timeout=30, cwd=None, env=None):
+        self.calls.append(list(argv))
+        return RunResult(1, "", "")
+
+
+class InertProcs:
+    """Host process/service seam of a PC where Sandboxie's engine is stopped."""
+    available = True
+
+    def service_state(self, name):
+        return "stopped"
+
+    def info(self, pid):
+        return None
+
+    def is_elevated(self):
+        return False
+
+
+def sbie(probe, runner=None):
+    return SandboxiePlusBackend(probe, runner=runner or InertRunner(), procs=InertProcs())
+
+
 class SandboxieDetectionTests(unittest.TestCase):
     def test_installed_via_uninstall_key(self):
         p = FakeProbe(files=sbie_files(), reg={(SBIE_UNINSTALL, "InstallLocation"): SBIE_DIR + "\\",
                                                (SBIE_SERVICE, "ImagePath"): f'"{SBIE_DIR}\\SbieSvc.exe"',
                                                (SBIE_DRIVER, "ImagePath"): "\\??\\" + SBIE_DIR + "\\SbieDrv.sys"})
-        info = SandboxiePlusBackend(p).inspect()
+        info = sbie(p).inspect()
         self.assertTrue(info["installed"])
         self.assertEqual(info["version"], "1.15.2.3")
         self.assertEqual(info["details"]["version_source"], "file_version:SbieSvc.exe")
         st = checks(info)
         self.assertEqual((st["installed"], st["service_registered"], st["driver_registered"]), ("pass",) * 3)
-        self.assertEqual(st["containment_verified"], "fail")
-        self.assertEqual(st["launch_implemented"], "fail")
-        self.assertEqual(st["network_denial_verified"], "unknown")
-        self.assertTrue(any("shared kernel" in lim for lim in info["limitations"]))
+        self.assertEqual(st["engine_running"], "fail")  # the inert runner reports no running engine
+        self.assertEqual(st["box_ready"], "unknown")  # a box can only be read while the engine runs
         self.assertTrue(any("not a virtual machine" in lim for lim in info["limitations"]))
-        self.assertTrue(all(c[0] in ("env", "is_file", "read_bytes", "reg") for c in p.calls))
+        self.assertTrue(any("kernel" in lim for lim in info["limitations"]))
+        self.assertTrue(all(c[0] in ("env", "is_file", "read_bytes", "reg") for c in p.calls))  # probe stays read-only
 
     def test_installed_via_service_image_path(self):
         p = FakeProbe(files=sbie_files(), reg={(SBIE_SERVICE, "ImagePath"): f'"{SBIE_DIR}\\SbieSvc.exe"'})
-        info = SandboxiePlusBackend(p).inspect()
+        info = sbie(p).inspect()
         self.assertTrue(info["installed"])
         self.assertEqual(info["details"]["install_dir_source"], "registry:service")
         self.assertEqual(checks(info)["driver_registered"], "fail")
@@ -93,13 +123,15 @@ class SandboxieDetectionTests(unittest.TestCase):
         files[os.path.join(SBIE_DIR, "SbieSvc.exe")] = b"MZ no version resource"
         p = FakeProbe(files=files, env={"ProgramFiles": "C:\\Program Files"},
                       reg={(SBIE_UNINSTALL, "DisplayVersion"): "1.14.0"})
-        info = SandboxiePlusBackend(p).inspect()
+        info = sbie(p).inspect()
         self.assertTrue(info["installed"])
         self.assertEqual(info["version"], "1.14.0")
         self.assertEqual(info["details"]["version_source"], "registry:DisplayVersion")
 
     def test_not_installed(self):
-        info = SandboxiePlusBackend(FakeProbe(env={"ProgramFiles": "C:\\Program Files"})).inspect()
+        runner = InertRunner()
+        info = sbie(FakeProbe(env={"ProgramFiles": "C:\\Program Files"}), runner).inspect()
+        self.assertEqual(runner.calls, [])  # nothing is queried when Sandboxie is not installed
         self.assertFalse(info["installed"])
         self.assertIsNone(info["version"])
         self.assertEqual(checks(info)["installed"], "fail")
@@ -108,16 +140,16 @@ class SandboxieDetectionTests(unittest.TestCase):
         files = sbie_files()
         del files[os.path.join(SBIE_DIR, "SbieDrv.sys")]
         p = FakeProbe(files=files, reg={(SBIE_UNINSTALL, "InstallLocation"): SBIE_DIR})
-        self.assertFalse(SandboxiePlusBackend(p).inspect()["installed"])
+        self.assertFalse(sbie(p).inspect()["installed"])
 
-    def test_preflight_checks_never_pass_containment(self):
+    def test_preflight_checks_block_without_a_running_engine(self):
         p = FakeProbe(files=sbie_files(), reg={(SBIE_UNINSTALL, "InstallLocation"): SBIE_DIR})
-        cc = SandboxiePlusBackend(p).containment_checks({"sha256": "0" * 64})
-        self.assertEqual(cc["backend_health"][0], "pass")
-        self.assertEqual(cc["dedicated_session"][0], "fail")
-        self.assertEqual(cc["collector_readiness"][0], "fail")
-        self.assertTrue(all(cc[k][0] == "unknown" for k in ("network_denial", "host_secrets_isolation", "least_privilege",
-                                                              "host_mappings", "resource_limits")))
+        cc = sbie(p).containment_checks({"sha256": "0" * 64})
+        self.assertEqual(cc["backend_health"][0], "fail")
+        self.assertEqual(cc["backend_health"][2]["action"], "start_services")
+        self.assertTrue(all(cc[k][0] == "unknown" for k in ("dedicated_session", "network_denial", "host_secrets_isolation",
+                                                              "least_privilege", "host_mappings", "resource_limits")))
+        self.assertEqual(cc["collector_readiness"][0], "pass")
 
 
 class WindowsSandboxDetectionTests(unittest.TestCase):
@@ -133,8 +165,7 @@ class WindowsSandboxDetectionTests(unittest.TestCase):
         self.assertEqual(info["details"], {"edition": "Professional", "build": "22631"})
         st = checks(info)
         self.assertEqual(st["feature_state"], "unknown")
-        self.assertEqual(st["containment_verified"], "fail")
-        self.assertEqual(st["collector_available"], "fail")
+        self.assertEqual(st["execution_supported"], "fail")
 
     def test_sysnative_for_32bit_interpreters(self):
         p = FakeProbe(files={"C:\\Windows\\Sysnative\\WindowsSandbox.exe": b"MZ"}, env={"SystemRoot": "C:\\Windows"})
@@ -192,7 +223,7 @@ class HostProbeTests(unittest.TestCase):
                     mock.patch.object(probe_mod, "winreg", None), \
                     mock.patch("subprocess.Popen") as popen, mock.patch("subprocess.run") as run, \
                     mock.patch("os.startfile", create=True) as startfile:
-                info = SandboxiePlusBackend(HostProbe()).inspect()
+                info = sbie(HostProbe()).inspect()
             self.assertTrue(info["installed"])
             self.assertEqual(info["version"], "1.16.0.0")
             self.assertFalse(popen.called or run.called or startfile.called)

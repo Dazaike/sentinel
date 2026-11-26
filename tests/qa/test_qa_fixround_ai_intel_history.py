@@ -247,34 +247,12 @@ class CloudApprovalBindingTests(unittest.TestCase):
         r = self.c.post(path, body)
         self.assertEqual((r.status, r.json()["error"]["code"]), (403, "approval_invalid"), (path, r.body[:300]))
 
-    def test_ok_compare_approval_not_usable_for_other_operation_or_targets(self):
-        apv = self._approval(operation="compare", targets=self._t(self.a, self.b))
-        self.assertEqual(apv["preview"]["operation"], "compare")
-        self.assertEqual({x["provider_id"] for x in apv["preview"]["all_targets"]}, {self.a["id"], self.b["id"]})
-        inv = self.inv["id"]
-        self._rejected("/analysis/explain", {"investigation_id": inv, "provider_id": self.a["id"], "approval_id": apv["id"]})
-        self._rejected("/analysis/compare-models", {"investigation_id": inv, "targets": self._t(self.a, self.l), "approval_id": apv["id"]})
-        self._rejected("/analysis/compare-models", {"investigation_id": inv, "targets": self._t(self.a, self.b, self.l),
-                                                    "approval_id": apv["id"]})
-        self._rejected("/analysis/compare-models", {"investigation_id": inv, "targets": [{"provider_id": self.a["id"]},
-                                                    {"provider_id": self.b["id"], "model": "other-model"}], "approval_id": apv["id"]})
-        self._rejected(f"/investigations/{inv}/chat", {"provider_id": self.a["id"], "message": "hi", "approval_id": apv["id"]})
-        self.assertEqual(self.t.sent, [])
-        # reordered targets are the same transfer set (sorted digest); accepted once, then consumed
-        ref = self.inv["snapshot_evidence_id"]
-        self.t.responses += [completion(verdict(ref)), completion(verdict(ref))]
-        r = self.c.post("/analysis/compare-models", {"investigation_id": inv, "targets": self._t(self.b, self.a), "approval_id": apv["id"]})
-        self.assertEqual(r.status, 202, r.body[:300])
-        job = _wait(self.env, r.json()["job"]["id"], timeout=30)
-        self.assertIn(job["state"], ("completed", "partial"), job)
-        self.assertEqual(sorted(s.host for s in self.t.sent), ["api.cloud.test", "api2.cloud.test"])
-        r = self.c.post("/analysis/compare-models", {"investigation_id": inv, "targets": self._t(self.a, self.b), "approval_id": apv["id"]})
-        self.assertEqual((r.status, r.json()["error"]["details"]["reason"]), (403, "consumed"))
-
-    def test_ok_explain_approval_not_usable_for_compare_or_other_model(self):
+    def test_ok_explain_approval_not_usable_for_chat_other_model_or_reasoning(self):
         apv = self._approval(provider_id=self.a["id"])
         inv = self.inv["id"]
-        self._rejected("/analysis/compare-models", {"investigation_id": inv, "targets": self._t(self.a, self.l), "approval_id": apv["id"]})
+        self._rejected(f"/investigations/{inv}/chat", {"provider_id": self.a["id"], "message": "hi", "approval_id": apv["id"]})
+        self._rejected("/analysis/explain", {"investigation_id": inv, "provider_id": self.a["id"], "reasoning": "high",
+                                             "approval_id": apv["id"]})
         self._rejected("/analysis/explain", {"investigation_id": inv, "provider_id": self.a["id"], "model": "other-model",
                                              "approval_id": apv["id"]})
         self._rejected("/analysis/explain", {"investigation_id": inv, "provider_id": self.b["id"], "approval_id": apv["id"]})

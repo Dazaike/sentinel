@@ -1,7 +1,7 @@
 # Agent 6: Deep analysis handoff
 
 - Branch: `agent/06-deep`
-- Worktree: `C:/Users/user/sentinel-wt/a06`
+- Worktree: `<worktrees>/a06`
 - Base: `50d574f` (`main`, after the static merge)
 - Interface doc: `docs/api/deep.md`
 
