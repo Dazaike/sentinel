@@ -4,13 +4,31 @@
  * - `ai.cloud_transfer`: the estimate's `approval_request`, verbatim (docs/api/ai.md "Cloud approval flow").
  * - `intel.lookup`: `details.{action,target,params}` of the research endpoint's 403 `approval_required`.
  * - `rules.accept` / `rules.rollback`: `{proposal_id}+{preview_id}` / `{exception_id}+{}` (docs/api/rules.md §2).
+ * - `history.*`: the server's `approval_request` (403 details, or `GET /storage` `cleanup`), verbatim.
+ * - `sandbox.cleanup` / `sandbox.start`: `{session_id}` + the documented params (docs/api/sandbox.md "Approvals").
  * Privileged endpoints are then called with the same parameters plus `approval_id`. The server re-checks
  * everything; these guards make sure the UI never tries otherwise (e.g. on model output or on opening a drawer).
  */
-import type { ChatRequest, CompareRequest, ExplainRequest } from "./api"
+import type { AiReplayRequest, ChatRequest, CompareRequest, ExplainRequest } from "./api"
 import { v1, type V1Client } from "./client"
 import { V1Error } from "./errors"
-import { acceptResult, approvalEnvelope, rollbackResult, type Approval, type ApprovalRequest, type Estimate, type IntelApprovalNeeded } from "./types"
+import {
+  acceptResult,
+  approvalEnvelope,
+  approvalRequest,
+  baseline,
+  cleanupResult,
+  exportResult,
+  rollbackResult,
+  sandboxSession,
+  type Approval,
+  type ApprovalRequest,
+  type Estimate,
+  type ExportFormat,
+  type IntelApprovalNeeded,
+  type SandboxSession,
+} from "./types"
+import { parse } from "./validate"
 
 export class ApprovalBoundaryError extends V1Error {
   constructor(message: string) {
@@ -95,6 +113,12 @@ export function explainBody(req: ExplainRequest, e: Estimate, approval: Approval
   }
 }
 
+/** AI replay body (history.md "Replay"): the explain parameters (approved ones for cloud runs) as `{mode:"ai", …, ai_mode}`. */
+export function aiReplayBody(req: ExplainRequest, e: Estimate, approval: Approval | null, now?: number): AiReplayRequest {
+  const b = explainBody(req, e, approval, now)
+  return { mode: "ai", provider_id: b.provider_id, model: b.model, ai_mode: b.mode, budget: b.budget, approval_id: b.approval_id }
+}
+
 export function chatBody(req: ChatRequest, e: Estimate, approval: Approval | null, now?: number): ChatRequest {
   if (!needsApproval(e)) return { ...req, approval_id: undefined }
   const draft = cloudApprovalDraft(e)
@@ -154,4 +178,99 @@ export async function rollbackException(exceptionId: string, args: { approval: A
   if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Rolling back needs your explicit confirmation.")
   const a = requireUsable(args.approval, "rules.rollback")
   return (client ?? v1()).post(`/rules/${encodeURIComponent(exceptionId)}/rollback`, { approval_id: a.id }, rollbackResult)
+}
+
+// ---------------------------------------------------------------- history (server-prepared approval_request)
+
+/** The server's `approval_request`, exactly as received (only `confirm: true` is normalized). */
+export const serverApprovalDraft = (r: ApprovalRequest): ApprovalDraft => ({ action: r.action, target: r.target, params: r.params })
+
+/** `details.approval_request` of a 403 `approval_required`, validated; null for any other error. */
+export function approvalRequestOf(e: unknown): ApprovalRequest | null {
+  if (!(e instanceof V1Error) || e.code !== "approval_required" || !e.details) return null
+  try {
+    return parse(approvalRequest, e.details.approval_request, "$.error.details.approval_request")
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Asks the server which approval an action needs: the privileged endpoint is called without `approval_id`, which the
+ * server refuses with 403 `approval_required` (changing nothing) and the exact `approval_request` to issue.
+ */
+async function askApprovalRequest(call: () => Promise<unknown>): Promise<ApprovalRequest> {
+  try {
+    await call()
+  } catch (e) {
+    const r = approvalRequestOf(e)
+    if (r) return r
+    throw e
+  }
+  throw new V1Error("invalid_response", "The server did not ask for an approval for this action.")
+}
+
+const bl = (id: string) => `/baselines/${encodeURIComponent(id)}/approve`
+const ex = (id: string) => `/investigations/${encodeURIComponent(id)}/export`
+
+export const requestBaselineApproval = (baselineId: string, client?: V1Client) => askApprovalRequest(() => (client ?? v1()).post(bl(baselineId), {}, baseline))
+
+export async function approveBaseline(baselineId: string, args: { approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Approving a baseline needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "history.baseline_approve")
+  return (client ?? v1()).post(bl(baselineId), { approval_id: a.id }, baseline)
+}
+
+export const requestRawExportApproval = (investigationId: string, format: ExportFormat, client?: V1Client) =>
+  askApprovalRequest(() => (client ?? v1()).post(ex(investigationId), { format, include_raw: true }, exportResult))
+
+/** Export with unredacted evidence data. Only reachable through the explicit raw checkbox, a confirmation and an approval. */
+export async function exportRaw(investigationId: string, format: ExportFormat, args: { approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("A raw export needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "history.export_raw")
+  return (client ?? v1()).post(ex(investigationId), { format, include_raw: true, approval_id: a.id }, exportResult)
+}
+
+/** `before` omitted: the server's default cutoff (today − retention days). */
+export const requestCleanupApproval = (before: string | undefined, client?: V1Client) =>
+  askApprovalRequest(() => (client ?? v1()).post("/storage/cleanup", before ? { before } : {}, cleanupResult))
+
+/** Repeats the approved request's `before` (the cutoff is bound into the approval) plus `approval_id`. */
+export async function storageCleanup(args: { request: ApprovalRequest; approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Deleting history needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "history.storage_cleanup")
+  const before = args.request.params.before
+  return (client ?? v1()).post("/storage/cleanup", typeof before === "string" ? { approval_id: a.id, before } : { approval_id: a.id }, cleanupResult)
+}
+
+// ---------------------------------------------------------------- sandbox
+
+export const draftSandboxCleanup = (sessionId: string, preserveEvents: boolean): ApprovalDraft => ({
+  action: "sandbox.cleanup",
+  target: { session_id: sessionId },
+  params: { preserve_events: preserveEvents },
+})
+
+export async function cleanupSandboxSession(
+  sessionId: string,
+  args: { preserveEvents: boolean; approval: Approval | null; confirmation: UserConfirmation | null | undefined },
+  client?: V1Client,
+) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Cleanup needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "sandbox.cleanup")
+  return (client ?? v1()).post(`/sandbox/sessions/${encodeURIComponent(sessionId)}/cleanup`, { approval_id: a.id, preserve_events: args.preserveEvents }, sandboxSession)
+}
+
+/** `sandbox.start` params must equal the session's (sandbox.md "Approvals"). */
+export const draftSandboxStart = (s: Pick<SandboxSession, "id" | "duration_s" | "timeout_behavior">): ApprovalDraft => ({
+  action: "sandbox.start",
+  target: { session_id: s.id },
+  params: { duration_s: s.duration_s, timeout_behavior: s.timeout_behavior },
+})
+
+/** Only callable when `sandboxStartGate` allows it; the server refuses with 503 while execution is disabled. */
+export async function startSandboxSession(sessionId: string, args: { approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Starting a sandbox session needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "sandbox.start")
+  return (client ?? v1()).post(`/sandbox/sessions/${encodeURIComponent(sessionId)}/start`, { approval_id: a.id }, sandboxSession)
 }

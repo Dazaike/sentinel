@@ -71,6 +71,7 @@ const TITLES: Record<string, string> = {
   invalid_response: "Unexpected response",
   upstream_timeout: "Provider timed out",
   upstream_error: "Provider error",
+  payload_too_large: "File too large",
 }
 
 const APPROVAL_REASONS: Record<string, string> = {
@@ -97,6 +98,22 @@ const CONFLICT_REASONS: Record<string, string> = {
   unknown_rule: "The proposal's rule no longer exists or can no longer take exceptions.",
   insufficient_budget: "The budget is too small for this run (fewer than 256 output tokens fit). Raise the budget.",
   price_unknown: "A cost budget is set but this model's price is unknown, so the cost cannot be capped. Use a token budget or set a price.",
+  // deep (docs/api/deep.md §1)
+  static_analysis_required: "Run static analysis on these exact bytes first (Static tab), then try again.",
+  // sandbox (docs/api/sandbox.md §1)
+  preflight_used: "This preflight already backs a session. Run a new preflight.",
+  preflight_expired: "The preflight expired (10 minutes). Run a new preflight.",
+  preflight_blocked: "The preflight is blocked, so no session can start from it.",
+  invalid_state: "The session is not in a state that allows this action. Reload it.",
+  config_changed: "The sandbox configuration changed since the preflight. Run a new preflight.",
+  unreconciled_sessions: "An interrupted session must be reconciled or cleaned up first.",
+  instance_may_exist: "The sandbox instance may still exist. Use cleanup instead.",
+  state_changed: "The session changed while the request ran. Reload it.",
+  // history (docs/api/history.md §2)
+  not_draft: "Only a draft baseline can be approved. Reload to see its current status.",
+  duplicate: "An identical entry already exists.",
+  deleted: "This entry was deleted.",
+  content_mismatch: "The stored content no longer matches. Reload and try again.",
 }
 
 export interface FieldError {

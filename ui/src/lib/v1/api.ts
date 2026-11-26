@@ -69,7 +69,11 @@ export const saveProvider = (p: ProviderInput, client?: V1Client) => c(client).p
 export const deleteProvider = (id: string, client?: V1Client) =>
   c(client).post(`/providers/${encodeURIComponent(id)}/delete`, {}, obj({ id: str, deleted: bool }))
 export const testProvider = (id: string, client?: V1Client) => c(client).post(`/providers/${encodeURIComponent(id)}/test`, {}, T.accepted)
-export const discoverModels = (id: string, client?: V1Client) => c(client).get(`/providers/${encodeURIComponent(id)}/models`, T.accepted)
+/** `POST /providers/:id/models {}` -> 202 `ai.models` job: user-started discovery (the only call that contacts the provider). */
+export const discoverModels = (id: string, client?: V1Client) => c(client).post(`/providers/${encodeURIComponent(id)}/models`, {}, T.accepted)
+/** `GET /providers/:id/models` -> stored model IDs, `discovered_at`, `stale`; no network. */
+export const getProviderModels = (id: string, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/providers/${encodeURIComponent(id)}/models`, T.providerModels, o)
 
 /** `POST /analysis/estimate` (schema ESTIMATE). Chat needs `message`; compare needs `targets` and no provider_id. */
 export interface EstimateRequest {
@@ -167,3 +171,89 @@ export const rejectProposal = (id: string, reason: string, client?: V1Client) =>
   c(client).post(`/rule-proposals/${encodeURIComponent(id)}/reject`, reason ? { reason } : {}, T.proposalRecord)
 export const listRuleExceptions = (q: PageQ & { status?: string }, o: Sig = {}, client?: V1Client) =>
   c(client).get("/rule-exceptions", T.paged(T.ruleException), { ...o, query: q })
+
+// ---------------------------------------------------------------- deep analysis (Agent 6, docs/api/deep.md)
+
+export const listDeepTools = (o: Sig = {}, client?: V1Client) => c(client).get("/deep/tools", T.items(T.deepTool), o)
+/** `path: null` unconfigures. Path codes as in deep.md §4. */
+export const configureDeepTool = (id: string, path: string | null, client?: V1Client) => c(client).post(`/deep/tools/${encodeURIComponent(id)}/config`, { path }, T.deepTool)
+/** Light job `deep.tool_test`: re-hashes the pinned files and re-reads the version; never executes. */
+export const testDeepTool = (id: string, client?: V1Client) => c(client).post(`/deep/tools/${encodeURIComponent(id)}/test`, {}, T.accepted)
+export const startDecompile = (req: { artifact_id: string; investigation_id?: string; max_functions?: number }, client?: V1Client) =>
+  c(client).post("/analysis/decompile", req, T.accepted)
+export const getDecompilation = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/decompilations/${encodeURIComponent(id)}`, T.decompilation, o)
+/** 404 `not_found` until a decompilation with data exists for the artifact. */
+export const listFunctions = (artifactId: string, q: PageQ & { q?: string; capability?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/functions`, T.functionsPage, { ...o, query: q })
+export const getFunction = (artifactId: string, functionId: string, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/artifacts/${encodeURIComponent(artifactId)}/functions/${encodeURIComponent(functionId)}`, T.functionDetail, o)
+/** Local evidence only; the UI never sends `approval_id` (cloud code transfer is disabled server-side). */
+export const shareFunctions = (req: { investigation_id: string; artifact_id: string; function_ids: string[]; include_pseudocode?: string[] }, client?: V1Client) =>
+  c(client).post("/deep/functions/share", req, T.shareResult)
+export interface ReferenceInput {
+  path: string
+  vendor: string
+  product: string
+  version: string
+  arch: (typeof T.REFERENCE_ARCHES)[number]
+  channel: (typeof T.REFERENCE_CHANNELS)[number]
+  source_note?: string
+}
+export const registerReference = (r: ReferenceInput, client?: V1Client) => c(client).post("/references/register", r, T.reference)
+export const listReferences = (o: Sig = {}, client?: V1Client) => c(client).get("/references", T.items(T.reference), o)
+export const startCompare = (req: { artifact_id: string; reference_id: string; investigation_id?: string }, client?: V1Client) => c(client).post("/analysis/compare", req, T.accepted)
+export const listComparisons = (q: PageQ & { artifact_id?: string; reference_id?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get("/comparisons", T.items(T.comparison), { ...o, query: q })
+export const getComparison = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/comparisons/${encodeURIComponent(id)}`, T.comparison, o)
+
+// ---------------------------------------------------------------- sandbox (Agent 7, docs/api/sandbox.md)
+
+export const listSandboxBackends = (o: Sig = {}, client?: V1Client) => c(client).get("/sandbox/backends", T.items(T.sandboxBackend), o)
+export const getSandboxStatus = (o: Sig = {}, client?: V1Client) => c(client).get("/sandbox/status", T.sandboxStatus, o)
+export const createPreflight = (backendId: string, artifactId: string, client?: V1Client) =>
+  c(client).post("/sandbox/preflight", { backend_id: backendId, artifact_id: artifactId }, T.preflightEnvelope)
+export const createSandboxSession = (req: { preflight_id: string; duration_s: number; network: "off"; timeout_behavior?: "stop_session"; investigation_id?: string }, client?: V1Client) =>
+  c(client).post("/sandbox/sessions", req, T.sandboxSession)
+export const listSandboxSessions = (q: PageQ & { state?: string }, o: Sig = {}, client?: V1Client) => c(client).get("/sandbox/sessions", T.paged(T.sandboxSession), { ...o, query: q })
+export const getSandboxSession = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/sandbox/sessions/${encodeURIComponent(id)}`, T.sandboxSession, o)
+/** Scoped to this session only: the body is `{}` (no PID or instance is ever sent). */
+export const stopSandboxSession = (id: string, client?: V1Client) => c(client).post(`/sandbox/sessions/${encodeURIComponent(id)}/stop`, {}, T.sandboxSession)
+export const reconcileSandboxSession = (id: string, client?: V1Client) => c(client).post(`/sandbox/sessions/${encodeURIComponent(id)}/reconcile`, {}, T.sandboxSession)
+export const listSandboxEvents = (id: string, q: { after?: number; limit?: number }, o: Sig = {}, client?: V1Client) =>
+  c(client).get(`/sandbox/sessions/${encodeURIComponent(id)}/events`, T.sandboxEventsPage, { ...o, query: q })
+export const getSandboxReport = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/sandbox/sessions/${encodeURIComponent(id)}/report`, T.sandboxReportEnvelope, o)
+
+// ---------------------------------------------------------------- history (Agent 9, docs/api/history.md)
+
+const inv = (id: string) => `/investigations/${encodeURIComponent(id)}`
+export const getTimeline = (id: string, q: PageQ & { window_s?: number }, o: Sig = {}, client?: V1Client) => c(client).get(`${inv(id)}/timeline`, T.timeline, { ...o, query: q })
+export const getHistory = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`${inv(id)}/history`, T.history, o)
+export const getGraph = (id: string, q: { depth?: number; limit?: number }, o: Sig = {}, client?: V1Client) => c(client).get(`${inv(id)}/graph`, T.graph, { ...o, query: q })
+export const listBaselines = (q: PageQ & { status?: string }, o: Sig = {}, client?: V1Client) => c(client).get("/baselines", T.paged(T.baseline), { ...o, query: q })
+export const createBaseline = (req: { name: string; scope?: string[]; window_days?: number; notes?: string }, client?: V1Client) => c(client).post("/baselines", req, T.baseline)
+export const listBaselineItems = (id: string, q: PageQ, o: Sig = {}, client?: V1Client) => c(client).get(`/baselines/${encodeURIComponent(id)}/items`, T.paged(T.baselineItem), { ...o, query: q })
+export const compareBaseline = (id: string, req: { window_days?: number; investigation_id?: string }, client?: V1Client) =>
+  c(client).post(`/baselines/${encodeURIComponent(id)}/compare`, req, T.baselineComparison)
+export const replayRules = (id: string, client?: V1Client) => c(client).post(`${inv(id)}/replay`, { mode: "rules" }, T.replayAccepted)
+export interface AiReplayRequest {
+  mode: "ai"
+  provider_id: string
+  model?: string
+  ai_mode?: Mode
+  budget?: Budget
+  approval_id?: string
+}
+export const replayAi = (id: string, req: AiReplayRequest, client?: V1Client) => c(client).post(`${inv(id)}/replay`, req, T.replayAccepted)
+export const getReplay = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/replays/${encodeURIComponent(id)}`, T.replay, o)
+/** Redacted export without raw data. Raw exports go through approvals.ts `exportRaw`. */
+export const exportInvestigation = (id: string, format: T.ExportFormat, client?: V1Client) => c(client).post(`${inv(id)}/export`, { format }, T.exportResult)
+export const listWatchlists = (q: PageQ & { include_deleted?: boolean }, o: Sig = {}, client?: V1Client) => c(client).get("/watchlists", T.paged(T.watchlist), { ...o, query: q })
+export const createWatchlist = (req: { name: string; kind: (typeof T.WATCH_KINDS)[number]; value: string; note?: string }, client?: V1Client) => c(client).post("/watchlists", req, T.watchlist)
+export const deleteWatchlist = (id: string, client?: V1Client) => c(client).post(`/watchlists/${encodeURIComponent(id)}/delete`, {}, T.watchlist)
+export const listWatchHits = (q: PageQ & { after?: number; watchlist_id?: string }, o: Sig = {}, client?: V1Client) => c(client).get("/watchlists/hits", T.watchHitsPage, { ...o, query: q })
+export const getDetectorHealth = (o: Sig = {}, client?: V1Client) => c(client).get("/detectors/health", T.detectorHealth, o)
+export const listFpReviews = (q: PageQ & { investigation_id?: string; rule_id?: string; decision?: string }, o: Sig = {}, client?: V1Client) =>
+  c(client).get("/fp-reviews", T.paged(T.fpReview), { ...o, query: q })
+export const createFpReview = (req: { investigation_id?: string; decision: T.FpDecision; rule_id?: string; note?: string; evidence_refs?: string[]; supersedes?: string }, client?: V1Client) =>
+  c(client).post("/fp-reviews", req, T.fpReview)
+export const getStorage = (o: Sig = {}, client?: V1Client) => c(client).get("/storage", T.storage, o)

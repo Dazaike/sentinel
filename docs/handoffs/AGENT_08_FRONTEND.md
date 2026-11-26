@@ -1,9 +1,72 @@
-# Agent 8 handoff — React/shadcn investigation UI (pass 1 + 1b of 2)
+# Agent 8 handoff — React/shadcn investigation UI (pass 1 + 1b + 2)
 
 Branch `agent/08-frontend`, worktree `C:/Users/user/sentinel-wt/a08`. Pass 1 was based on `53b9587`. Pass 1b
-merged `main` (AI, intel, rules, then static) and reconciled the UI with the real backends.
-Published interface: `docs/api/frontend.md`. §4 marks each pass-1 assumption as confirmed or changed; §5 describes the
+merged `main` (AI, intel, rules, then static) and reconciled the UI with the real backends. Pass 2 (on top of the
+merged deep, sandbox and history backends) adds their screens.
+Published interface: `docs/api/frontend.md`. §2 lists every screen with its calls; §3 the endpoint map; §5 the
 real-backend verification.
+
+## Pass 2 (deep analysis, sandbox, history)
+
+- **Deep analysis** (drawer tab "Static & deep", below the static results; lazy chunk):
+  - Ghidra status; Decompile job; function table (search, capability filter, 50 per page) and function viewer.
+  - Pseudocode is escaped `<pre>` text labelled "Untrusted decompiler output"; it is never sent anywhere by the UI.
+  - Share-to-investigation dialog: metadata only by default, pseudocode only for ticked functions. It shows the exact request and the exact (≤ 16,000 characters) pseudocode that will be stored, and never sends `approval_id`. Code transfer is shown as unavailable with the server's reason.
+  - Reference builds: register (local path + provenance) and list. Official-source retrieval is shown as unavailable with the server's reason.
+  - Comparison job and result: comparability + reasons, explicit denominators, "Similarity is not a probability of maliciousness", security-relevant changes, limitations.
+  - Settings → Deep analysis (Ghidra): set, remove and re-check the path.
+- **Sandbox lab** (new nav entry):
+  - Status with blockers, and backends with checks, coverage and limitations.
+  - Preflight; sessions list and detail with transitions, report ("Quiet ≠ clean", coverage gaps) and cursor-paged events.
+  - **Start is always disabled while `execution.available` is false and shows the server's reason** (`sandbox/gate.ts`, tested).
+  - Stop is scoped to the session (confirmation, `{}` body). Cleanup is a separate approval-gated action (`sandbox.cleanup`). Reconcile is available for interrupted sessions.
+- **Drawer tabs:** Behavior, Timeline and History are enabled and backed by real endpoints; Graph and "Replay & export" are new tabs.
+  - Behavior: `sandbox.report` evidence plus the sessions matching the investigation or its file; clear empty state.
+  - Timeline: `at_quality`, gaps, PID-reuse warnings, "Correlation, not causation".
+  - Graph: accessible adjacency list with edge provenance and certainty, plus a truncation notice.
+  - History: first/last seen, versions, hash changes, rule events, FP reviews with an entry form, replays, watch hits.
+  - Replay & export: rules replay and AI replay (reusing the estimate/approval `RunFlow`). Export as md/json/html: raw only via an explicit checkbox plus the server's `approval_request`; the file is saved via a Blob and `<a download>`, and HTML is never rendered.
+- **Baselines & watchlists** (nav):
+  - Baselines: create a draft; approve through a confirmation that issues the server's `approval_request` verbatim; compare, including stale exclusions.
+  - Watchlists: add, delete and list hits.
+- **Health & storage** (nav): detector health, plus storage with approval-gated cleanup.
+- **Approvals** (`lib/v1/approvals.ts`):
+  - `serverApprovalDraft`, `approvalRequestOf`, `request*Approval` (these ask the privileged endpoint without `approval_id`; the server answers 403 with the request).
+  - `approveBaseline`, `exportRaw`, `storageCleanup` (repeats the approved `before`), `draftSandboxCleanup` / `cleanupSandboxSession`, `draftSandboxStart` / `startSandboxSession`, `aiReplayBody`.
+- **Errors:** next-step texts for deep, sandbox and history 409 reasons, and the `payload_too_large` title.
+- **Bundle:** `React.lazy` for Investigations, Settings, Audit, Sandbox lab, Baselines and Health. The investigation drawer, deep panel and history tabs are also lazy. Main chunk 638 kB → **387 kB**. No fixture code in `dist` (grep `__fixtures__|contract2` = 0).
+- **Fixtures:** `__fixtures__/captured/contract2.ts` holds 96 responses (12 errors) captured from `AppEnv(DEFAULT_PACKAGES)` with the backend test fakes (frontend.md §5). It is used by `features/pass2.test.tsx` and by the dev fixture transport (read-only pass-2 GETs). The capture script and `tmp/` were deleted.
+- `TabsTrigger`'s `unavailable` prop was removed; nothing uses it any more.
+- **AI model discovery (QA-24, lead contract change):** Settings → AI providers has "Models" (stored list from `GET /providers/:id/models` → `{provider_id, items, discovered_at, stale}`, no network, paged, discovery time and staleness shown) and "Discover models" (`POST /providers/:id/models {}` → 202 `ai.models` job; the stored list is re-read when it finishes). `discoverModels` is now a POST; `getProviderModels` + `T.providerModels` are new. Shape confirmed with the AI owner (F02Ai); not captured from a real backend in this branch because the AI fix lands in parallel.
+
+### Pass 2 files
+
+New:
+- `ui/src/features/deep/{DeepPanel,References,GhidraSettings}.tsx`, `deep/{share,status}.ts`
+- `ui/src/features/sandbox/{SandboxView,session}.tsx`, `sandbox/gate.ts`
+- `ui/src/features/history/{BehaviorTab,TimelineTab,GraphTab,HistoryTab,replay,BaselinesView,HealthView,ServerApproval}.tsx`, `history/{download,logic}.ts`
+- `ui/src/features/shared/useFeatures.ts`, `ui/src/features/pass2.test.tsx`, `ui/src/features/__fixtures__/captured/contract2.ts`
+
+Modified:
+- `App.tsx` (lazy views, new views, banner), `components/Chrome.tsx` (nav), `lib/types.ts` (`View`)
+- `lib/v1/{types,api,approvals,errors}.ts`
+- `features/shared/{kit,layout}.tsx`, `features/analysis/AiPanel.tsx` (provider gate shared with `AiReplayPanel`)
+- `features/investigations/{InvestigationDrawer,InvestigationsView}.tsx`, `features/static/StaticTab.tsx`, `features/settings/SettingsView.tsx`, `features/dev/__fixtures__/transport.ts`
+
+### Pass 2 checks (from `ui/` in the worktree)
+
+| Command | Result |
+|---|---|
+| `./node_modules/.bin/tsc.exe -b` | pass, no output |
+| `./node_modules/.bin/oxlint.exe` | 0 errors, 10 warnings: the pass-1 baseline count, all in pre-existing files |
+| `./node_modules/.bin/vite.exe build` | builds; main chunk 387 kB, no chunk over 500 kB; fixture markers in `dist/assets/*.js` = 0 |
+| `bun test` | **280 pass, 0 fail** (8 files; 116 in `pass2.test.tsx`, incl. 2 for QA-24 model discovery) |
+| `python -m unittest discover -s tests -t .` (worktree root) | **487 tests OK** (branch base `c22a2bb`, before the QA merge, so no `tests/qa`) |
+
+### Backend observations (no backend changes made)
+
+- `GET /sandbox/sessions` has no `investigation_id`/`artifact_id` filter, so the Behavior tab filters the newest 200 sessions client-side (and says so when more exist).
+- History approval requests are obtained by calling the privileged endpoint without `approval_id` (documented 403 with `details.approval_request`). A dedicated "prepare approval" read would avoid the deliberate 403s in the audit log.
 
 ## Pass 1b (reconciliation with merged backends)
 
@@ -114,7 +177,8 @@ None required. Optional: `bun-types` (dev) to replace the minimal ambient `bun:t
 
 - Not exercised against a live browser and server; only `AppEnv` responses through the validators and static rendering. Interactive behaviour needs a manual check by the user.
 - Static per-tool `findings` (capa, FLOSS, DIE, YARA) render as escaped JSON. No real tools exist here, so only unconfigured tools were captured.
-- The production JS chunk is 638 kB (above Vite's 500 kB advisory); the investigation screens could be lazy-loaded later.
+- Sandbox Start/approval UI is unreachable while execution is disabled and was never run against an executing backend.
+- Graph is an adjacency list (no drawing). Some secondary structures render as escaped JSON: decompilation `program`, replay `versions`, recorder counters, comparison `inputs`/`resources`.
 
 ## Security implications
 
@@ -126,8 +190,12 @@ None required. Optional: `bun-types` (dev) to replace the minimal ambient `bun:t
 - The UI cannot issue an approval without a dialog confirmation and never accepts/previews/submits rule changes on drawer
   open or model response; the server remains the authority (binding recomputation, single-use consumption).
 - The outbound toggle can only be changed explicitly in Settings (with confirmation when enabling).
+- Pass 2: pseudocode, sandbox events, timeline summaries, graph labels and export content are rendered only as text;
+  exported HTML is saved as an `application/octet-stream` Blob and never displayed. The sandbox Start control cannot be
+  enabled while the server reports execution unavailable, and no screen claims containment. Every history/sandbox
+  approval is issued only from a dialog confirmation with the server's `approval_request` (or the documented binder
+  input for `sandbox.cleanup`/`sandbox.start`).
 
-## Not implemented (pass 2 or out of scope)
+## Not implemented (out of scope)
 
-Behavior, Timeline and History tabs; deep function viewer; reference comparison; sandbox lab; density options beyond the
-app's existing density. Evidence lists load at most 1000 rows per investigation.
+Density options beyond the app's existing density. Evidence lists load at most 1000 rows per investigation.

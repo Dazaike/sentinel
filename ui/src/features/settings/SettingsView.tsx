@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useMemo, useState, type FormEvent } from "react"
 import { Add01Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components
 import { headerClass, Icon, PageTitle, PlainHead, SectionTitle } from "@/components/common"
 import { useDialogs } from "@/components/confirm"
 import { JobProgress } from "@/features/analysis/JobProgress"
-import { CopyValue, ErrorNotice, Field, Loading, LocalityTag, Muted, Tag, Unavailable } from "@/features/shared/kit"
+import { CopyValue, ErrorNotice, Field, Loading, LocalityTag, Muted, Pager, Tag, Unavailable } from "@/features/shared/kit"
 import { fmtTime } from "@/lib/format"
 import { useAction, useV1Query, type Query } from "@/features/shared/useV1"
 import {
@@ -18,6 +18,7 @@ import {
   deleteProvider,
   discoverModels,
   getFeatures,
+  getProviderModels,
   getSettings,
   getUsage,
   listIntelProviders,
@@ -30,6 +31,7 @@ import {
 } from "@/lib/v1/api"
 import { formatCost, formatTokens } from "@/lib/v1/present"
 import type { AiProvider, IntelProvider, Job, Tool } from "@/lib/v1/types"
+import { GhidraSection } from "@/features/deep/GhidraSettings"
 import { providerBody } from "./providerBody"
 
 const OUTBOUND = "network.outbound_enabled"
@@ -206,8 +208,10 @@ function AiProvidersSection() {
   const { confirm } = useDialogs()
   const q = useV1Query("providers", (signal) => listProviders({ signal }))
   const [edit, setEdit] = useState<{ p: AiProvider | null; n: number } | null>(null)
-  const [job, setJob] = useState<{ job: Job; title: string } | null>(null)
+  const [job, setJob] = useState<{ job: Job; title: string; modelsOf?: string } | null>(null)
   const [jobResult, setJobResult] = useState<unknown>(null)
+  /** Provider whose stored models are shown; `n` changes to re-read them after a discovery job. */
+  const [models, setModels] = useState<{ p: AiProvider; n: number } | null>(null)
   const [notes, setNotes] = useState<string[]>([])
   const act = useAction()
   const gate = featureGate(q, "AI providers are not available", "AI")
@@ -218,11 +222,12 @@ function AiProvidersSection() {
       q.reload()
     })
   }
-  const startJob = (title: string, fn: () => Promise<{ job: Job }>) =>
+  const startJob = (title: string, fn: () => Promise<{ job: Job }>, modelsOf?: AiProvider) =>
     act.run(async () => {
       const r = await fn()
       setJobResult(null)
-      setJob({ job: r.job, title })
+      setJob({ job: r.job, title, modelsOf: modelsOf?.id })
+      if (modelsOf) setModels({ p: modelsOf, n: Date.now() })
     })
   return (
     <section aria-labelledby="set-ai">
@@ -281,8 +286,22 @@ function AiProvidersSection() {
                       <Button variant="outline" size="sm" disabled={act.busy} onClick={() => startJob(`Test ${p.name}`, () => testProvider(p.id))}>
                         Test
                       </Button>
-                      <Button variant="outline" size="sm" disabled={act.busy} onClick={() => startJob(`Models of ${p.name}`, () => discoverModels(p.id))}>
-                        Find models
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={models?.p.id === p.id}
+                        onClick={() => setModels(models?.p.id === p.id ? null : { p, n: Date.now() })}
+                      >
+                        Models
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={act.busy}
+                        title={p.locality === "cloud" ? "Contacts the provider with its stored key; sends no evidence" : "Contacts the provider; sends no evidence"}
+                        onClick={() => startJob(`Discover models of ${p.name}`, () => discoverModels(p.id), p)}
+                      >
+                        Discover models
                       </Button>
                       <Button variant="outline" size="sm" onClick={() => setEdit({ p, n: Date.now() })}>
                         Edit
@@ -307,6 +326,7 @@ function AiProvidersSection() {
           ))}
         </ul>
       )}
+      {models && <StoredModels key={`${models.p.id}#${models.n}`} provider={models.p} onClose={() => setModels(null)} />}
       {job && (
         <div className="mt-2 grid gap-1">
           <JobProgress
@@ -316,6 +336,8 @@ function AiProvidersSection() {
             onDone={(o) => {
               setJobResult(o.job.result ?? null)
               q.reload()
+              const of = job.modelsOf
+              if (of) setModels((m) => (m && m.p.id === of ? { p: m.p, n: Date.now() } : m))
             }}
           />
           {jobResult !== null && <ProviderJobResult result={jobResult} />}
@@ -332,6 +354,69 @@ function AiProvidersSection() {
             q.reload()
           }}
         />
+      )}
+    </section>
+  )
+}
+
+const MODELS_PAGE = 50
+
+/** Stored result of the last model discovery (`GET /providers/:id/models`, no network). Model IDs are plain text. */
+function StoredModels({ provider, onClose }: { provider: AiProvider; onClose: () => void }) {
+  const q = useV1Query(`provider-models:${provider.id}`, (signal) => getProviderModels(provider.id, { signal }))
+  const [filter, setFilter] = useState("")
+  const [offset, setOffset] = useState(0)
+  const shown = useMemo(() => {
+    const f = filter.trim().toLowerCase()
+    return (q.data?.items ?? []).filter((m) => !f || m.toLowerCase().includes(f))
+  }, [q.data, filter])
+  const page = shown.slice(offset, offset + MODELS_PAGE)
+  return (
+    <section aria-label={`Stored models of ${provider.name}`} className="mt-2 grid gap-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-medium">Models of {provider.name}</h3>
+        {q.data && (
+          <span className="text-xs text-muted-foreground">
+            {q.data.discovered_at ? `Discovered ${fmtTime(q.data.discovered_at)}` : "Never discovered"}
+          </span>
+        )}
+        {q.data?.stale && <Tag tone="med">{q.data.discovered_at ? "Stale (over 24 h old)" : "Not discovered yet"}</Tag>}
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <Muted>This is the stored list; viewing it contacts nothing. Use “Discover models” to ask the provider again.</Muted>
+      {q.loading && !q.data && <Loading />}
+      {q.error && <ErrorNotice error={q.error} onRetry={q.reload} />}
+      {q.data && q.data.items.length === 0 && <Muted>No stored models.</Muted>}
+      {q.data && q.data.items.length > 0 && (
+        <>
+          {q.data.items.length > MODELS_PAGE && (
+            <Field label="Filter models">
+              {(id) => (
+                <Input
+                  id={id}
+                  value={filter}
+                  onChange={(e) => {
+                    setFilter(e.target.value)
+                    setOffset(0)
+                  }}
+                  className="h-7 max-w-xs"
+                />
+              )}
+            </Field>
+          )}
+          <ul className="grid gap-0.5 font-mono text-xs">
+            {page.map((m) => (
+              <li key={m} className="truncate" title={m}>
+                {m}
+                {m === provider.default_model && <span className="ml-2 font-sans text-muted-foreground">(default)</span>}
+              </li>
+            ))}
+          </ul>
+          {shown.length === 0 && <Muted>No model matches the filter.</Muted>}
+          <Pager offset={offset} limit={MODELS_PAGE} total={shown.length} count={page.length} onOffset={setOffset} label="models" />
+        </>
       )}
     </section>
   )
@@ -728,6 +813,7 @@ export function SettingsView() {
       <IntelSection />
       <UsageSection />
       <ToolsSection />
+      <GhidraSection />
       <FeaturesSection />
     </div>
   )

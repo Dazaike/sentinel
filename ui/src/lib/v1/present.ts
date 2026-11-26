@@ -247,8 +247,24 @@ export function extractIndicators(evidence: Pick<Evidence, "data">[]): Indicator
 // ---------------------------------------------------------------- links
 
 /**
- * Only provider source pages may become links: https, no credentials, no IP literal host. Everything
- * else (URLs extracted from samples, strings, model output) is shown as copyable text.
+ * Hosts of the intel providers' own source pages, exactly as `sentinel/intel/providers.py` builds them
+ * (`www.virustotal.com/gui/…`, `bazaar.abuse.ch/sample/…`, `urlhaus.abuse.ch/url|host/…`,
+ * `www.abuseipdb.com/check/…`), plus the apex names of the two `www.` hosts. Exact match only: no other
+ * subdomain, no lookalike suffix.
+ */
+export const PROVIDER_SOURCE_HOSTS: ReadonlySet<string> = new Set([
+  "www.virustotal.com",
+  "virustotal.com",
+  "bazaar.abuse.ch",
+  "urlhaus.abuse.ch",
+  "www.abuseipdb.com",
+  "abuseipdb.com",
+])
+
+/**
+ * Only provider source pages may become links: https on the default port, no credentials, host in
+ * `PROVIDER_SOURCE_HOSTS`. Everything else (URLs extracted from samples, strings, model output, any other
+ * https page a provider response might carry) is shown as copyable text.
  */
 export function providerSourceHref(url: string | null | undefined): string | null {
   if (!url) return null
@@ -258,7 +274,7 @@ export function providerSourceHref(url: string | null | undefined): string | nul
   } catch {
     return null
   }
-  if (u.protocol !== "https:" || u.username || u.password) return null
-  if (/^\[|^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) || !u.hostname.includes(".")) return null
+  if (u.protocol !== "https:" || u.username || u.password || u.port) return null
+  if (!PROVIDER_SOURCE_HOSTS.has(u.hostname.toLowerCase())) return null
   return u.href
 }

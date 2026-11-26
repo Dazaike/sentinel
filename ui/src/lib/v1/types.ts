@@ -264,6 +264,16 @@ export const aiProvider = obj({
 })
 export type AiProvider = Infer<typeof aiProvider>
 
+/** `GET /providers/:id/models` (QA-24): the stored discovery result, read without any network call. */
+export const providerModels = obj({
+  provider_id: withDefault(nullable(str), null),
+  items: strs,
+  discovered_at: nullable(str),
+  /** True when never discovered, or discovered more than 24 h ago. */
+  stale: bool,
+})
+export type ProviderModels = Infer<typeof providerModels>
+
 export const transferPreview = obj({
   payload_digest: str,
   redacted: withDefault(bool, false),
@@ -920,3 +930,618 @@ export const ruleException = obj({
 export type RuleException = Infer<typeof ruleException>
 export const acceptResult = obj({ proposal: proposalRecord, exception: ruleException })
 export const rollbackResult = obj({ exception: ruleException })
+
+// ---------------------------------------------------------------- Deep analysis (Agent 6, docs/api/deep.md)
+
+const optStr = withDefault(nullable(str), null)
+const optInt = withDefault(nullable(int), null)
+const flagList = withDefault(arr(arr(str)), [] as string[][])
+
+export const DEEP_TOOL_STATUSES = ["unconfigured", "ok", "changed", "missing"] as const
+export const deepTool = obj({
+  id: str,
+  name: str,
+  description: withDefault(str, ""),
+  configured: bool,
+  available: bool,
+  version: optStr,
+  release: optStr,
+  status: oneOf(DEEP_TOOL_STATUSES),
+  reason: optStr,
+  path: optStr,
+  headless_path: optStr,
+  pin_digest: optStr,
+  configured_at: optStr,
+  checked_at: optStr,
+  limitations,
+})
+export type DeepTool = Infer<typeof deepTool>
+
+export const DEEP_RUN_STATUSES = ["completed", "partial", "cancelled", "blocked", "failed"] as const
+export type DeepRunStatus = (typeof DEEP_RUN_STATUSES)[number]
+const deepToolRef = withDefault(nullable(obj({ id: str, version: optStr })), null)
+
+export const decompilation = obj({
+  id: str,
+  artifact_id: str,
+  sha256: str,
+  status: oneOf(DEEP_RUN_STATUSES),
+  cached: withDefault(bool, false),
+  data_id: optStr,
+  tool: deepToolRef,
+  program: withDefault(unknownValue, null),
+  function_count: withDefault(int, 0),
+  pseudocode_count: withDefault(int, 0),
+  truncated: withDefault(bool, false),
+  run: withDefault(nullable(obj({ exit_code: optInt, duration_s: withDefault(nullable(num), null), timed_out: withDefault(bool, false), contained: withDefault(nullable(bool), null) })), null),
+  error: withDefault(unknownValue, null),
+  evidence_refs: withDefault(strs, []),
+  investigation_id: optStr,
+  job_id: optStr,
+  limitations,
+  created_at: str,
+})
+export type Decompilation = Infer<typeof decompilation>
+
+const deepFunctionFields = {
+  id: str,
+  name: str,
+  address: str,
+  size: optInt,
+  is_thunk: withDefault(bool, false),
+  xrefs_in: withDefault(int, 0),
+  xrefs_out: withDefault(int, 0),
+  capability_links: withDefault(strs, []),
+  capability_ids: withDefault(strs, []),
+  has_pseudocode: withDefault(bool, false),
+  imports: withDefault(strs, []),
+}
+export const deepFunction = obj(deepFunctionFields)
+export type DeepFunction = Infer<typeof deepFunction>
+export const functionsPage = obj({
+  items: arr(deepFunction),
+  page: pageInfo,
+  decompilation_id: str,
+  status: oneOf(DEEP_RUN_STATUSES),
+  tool: deepToolRef,
+  truncated: withDefault(bool, false),
+})
+export type FunctionsPage = Infer<typeof functionsPage>
+const fnRef = obj({ id: optStr, name: optStr, address: str })
+export const functionDetail = obj({
+  ...deepFunctionFields,
+  signature: optStr,
+  pseudocode: optStr,
+  pseudocode_truncated: withDefault(bool, false),
+  calls: withDefault(arr(fnRef), []),
+  called_by: withDefault(arr(fnRef), []),
+  strings: withDefault(arr(unknownValue), []),
+  decompilation_id: str,
+  status: oneOf(DEEP_RUN_STATUSES),
+  limitations,
+})
+export type FunctionDetail = Infer<typeof functionDetail>
+export const shareResult = obj({ evidence, pseudocode_included: withDefault(strs, []) })
+
+export const REFERENCE_ARCHES = ["x86", "x64", "arm64", "arm", "ia64", "any", "unknown"] as const
+export const REFERENCE_CHANNELS = ["stable", "lts", "esr", "beta", "preview", "dev", "nightly", "canary", "insider", "other", "unknown"] as const
+export const reference = obj({
+  id: str,
+  artifact_id: str,
+  sha256: str,
+  artifact_status: withDefault(str, "valid"),
+  display_name: withDefault(str, ""),
+  provenance: obj({
+    vendor: str,
+    product: str,
+    version: str,
+    arch: str,
+    channel: str,
+    source_note: withDefault(str, ""),
+    retrieval: withDefault(str, "manual"),
+    asserted_by: withDefault(str, "user"),
+    sha256_verified: withDefault(bool, false),
+  }),
+  signature: withDefault(nullable(obj({ status: str, signer: optStr, signature_type: optStr, timestamped: withDefault(bool, false), status_message: optStr })), null),
+  registered_at: str,
+  limitations,
+})
+export type Reference = Infer<typeof reference>
+
+export const COMPARABILITY = ["high", "medium", "low", "none"] as const
+const counted = { artifact_count: withDefault(int, 0), reference_count: withDefault(int, 0) }
+const capChange = obj({ category: str, name: str, basis: withDefault(str, "") })
+export const comparisonMetrics = obj({
+  hashes: optional(obj({ artifact_sha256: str, reference_sha256: str, identical: bool, artifact_size: optInt, reference_size: optInt })),
+  metadata: optional(record(obj({ artifact: unknownValue, reference: unknownValue, same: bool }))),
+  sections: optional(
+    obj({
+      ...counted,
+      added: withDefault(strs, []),
+      removed: withDefault(strs, []),
+      changed: withDefault(arr(obj({ name: str, raw_size: withDefault(unknownValue, null), virtual_size: withDefault(unknownValue, null), entropy: withDefault(unknownValue, null) })), []),
+    }),
+  ),
+  imports: optional(obj({ ...counted, added_count: withDefault(int, 0), removed_count: withDefault(int, 0), added: withDefault(strs, []), removed: withDefault(strs, []), truncated: withDefault(bool, false) })),
+  exports: optional(obj({ ...counted, added: withDefault(strs, []), removed: withDefault(strs, []), truncated: withDefault(bool, false) })),
+  strings: optional(
+    obj({
+      ...counted,
+      added_count: withDefault(int, 0),
+      removed_count: withDefault(int, 0),
+      common_count: withDefault(int, 0),
+      added_notable: withDefault(arr(obj({ kind: str, value: str })), []),
+      new_indicators: withDefault(arr(obj({ type: str, value: str })), []),
+    }),
+  ),
+  resources: optional(unknownValue),
+  capabilities: optional(obj({ ...counted, added: withDefault(arr(capChange), []), removed: withDefault(arr(capChange), []) })),
+  signature: optional(obj({ artifact: withDefault(nullable(obj({ status: str, signer: optStr })), null), reference: withDefault(nullable(obj({ status: str, signer: optStr })), null), same: bool })),
+  functions: optional(
+    obj({
+      status: str,
+      reason: optStr,
+      matched: optInt,
+      artifact_total: optInt,
+      reference_total: optInt,
+      denominator: optInt,
+      similarity: withDefault(nullable(num), null),
+      identical: optInt,
+      changed_count: optInt,
+      changed: withDefault(arr(obj({ name: optStr, artifact_id: optStr, reference_id: optStr, size: withDefault(unknownValue, null) })), []),
+      artifact_only: optInt,
+      reference_only: optInt,
+      new_functions_with_capabilities: optInt,
+      matching: withDefault(str, ""),
+      denominator_definition: withDefault(str, ""),
+    }),
+  ),
+})
+export type ComparisonMetrics = Infer<typeof comparisonMetrics>
+export const securityChange = obj({ kind: str, category: optStr, description: str, evidence: withDefault(arr(obj({ type: str, value: str })), []) })
+export type SecurityChange = Infer<typeof securityChange>
+export const comparison = obj({
+  id: str,
+  artifact_id: str,
+  reference_id: str,
+  artifact_sha256: str,
+  reference_sha256: str,
+  status: oneOf(DEEP_RUN_STATUSES),
+  cached: withDefault(bool, false),
+  comparability: withDefault(nullable(oneOf(COMPARABILITY)), null),
+  reasons: withDefault(strs, []),
+  metrics: withDefault(comparisonMetrics, {}),
+  security_relevant_changes: withDefault(arr(securityChange), []),
+  inputs: withDefault(unknownValue, null),
+  error: withDefault(unknownValue, null),
+  evidence_refs: withDefault(strs, []),
+  investigation_id: optStr,
+  job_id: optStr,
+  limitations,
+  created_at: str,
+})
+export type Comparison = Infer<typeof comparison>
+
+// ---------------------------------------------------------------- Sandbox (Agent 7, docs/api/sandbox.md)
+
+export const sandboxCheck = obj({ id: str, status: str, detail: withDefault(str, ""), critical: optional(bool) })
+export type SandboxCheck = Infer<typeof sandboxCheck>
+export const BACKEND_STATUSES = ["unavailable", "detected_unverified", "verified"] as const
+export const sandboxBackend = obj({
+  id: str,
+  name: str,
+  installed: bool,
+  version: optStr,
+  status: oneOf(BACKEND_STATUSES),
+  execution_enabled: bool,
+  execution_blocker: optStr,
+  isolation_model: str,
+  production: withDefault(bool, true),
+  network_policy: withDefault(str, "off"),
+  coverage: withDefault(record(str), {}),
+  checks: withDefault(arr(sandboxCheck), []),
+  details: withDefault(record(unknownValue), {}),
+  limitations,
+})
+export type SandboxBackend = Infer<typeof sandboxBackend>
+const availability = obj({ available: bool, reason: optStr })
+export const sandboxStatus = obj({
+  execution: availability,
+  containment_verified: bool,
+  release_blockers: withDefault(arr(obj({ id: str, title: str, detail: withDefault(str, "") })), []),
+  network_policy: str,
+  simulated_internet: withDefault(nullable(availability), null),
+  public_internet: withDefault(nullable(availability), null),
+  limits: obj({ min_duration_s: int, max_duration_s: int, preflight_ttl_s: withDefault(int, 600), timeout_behaviors: withDefault(strs, ["stop_session"]) }),
+  backends: withDefault(strs, []),
+  sessions: obj({ by_state: withDefault(record(int), {}), active: withDefault(int, 0), unreconciled: withDefault(arr(unknownValue), []) }),
+})
+export type SandboxStatus = Infer<typeof sandboxStatus>
+export const preflight = obj({
+  id: str,
+  backend_id: str,
+  artifact_id: str,
+  artifact_sha256: str,
+  config_digest: str,
+  checks: arr(sandboxCheck),
+  result: oneOf(["ready", "blocked"] as const),
+  blockers: withDefault(strs, []),
+  created_at: str,
+  expires_at: str,
+  limitations,
+})
+export type Preflight = Infer<typeof preflight>
+export const preflightEnvelope = obj({ preflight })
+export const SESSION_STATES = [
+  "prepared",
+  "awaiting_approval",
+  "starting",
+  "running",
+  "stopping",
+  "stopped",
+  "timed_out",
+  "failed",
+  "interrupted",
+  "blocked",
+  "cleanup_pending",
+  "cleaned",
+] as const
+export type SessionState = (typeof SESSION_STATES)[number]
+export const sandboxSession = obj({
+  id: str,
+  state: oneOf(SESSION_STATES),
+  state_reason: optStr,
+  backend_id: str,
+  preflight_id: str,
+  artifact_id: str,
+  artifact_sha256: str,
+  config_digest: str,
+  investigation_id: optStr,
+  duration_s: int,
+  timeout_behavior: str,
+  network: str,
+  blockers: withDefault(strs, []),
+  created_at: str,
+  updated_at: str,
+  started_at: optStr,
+  deadline_at: optStr,
+  ended_at: optStr,
+  reconciled_at: optStr,
+  requires_reconciliation: withDefault(bool, false),
+  execution_enabled: bool,
+  telemetry: withDefault(obj({ events: int, gaps: int }), { events: 0, gaps: 0 }),
+  report_id: optStr,
+  report_evidence_id: optStr,
+  limitations,
+  transitions: withDefault(arr(obj({ from: optStr, to: str, reason: optStr, actor: withDefault(str, ""), at: str })), []),
+})
+export type SandboxSession = Infer<typeof sandboxSession>
+export const sandboxEvent = obj({
+  id: str,
+  seq: int,
+  at: optStr,
+  at_quality: withDefault(str, "collected"),
+  collected_at: optStr,
+  kind: str,
+  category: str,
+  status: str,
+  source: withDefault(record(unknownValue), {}),
+  process: withDefault(nullable(record(unknownValue)), null),
+  target: withDefault(record(unknownValue), {}),
+  detail: withDefault(str, ""),
+  untrusted: withDefault(bool, true),
+})
+export type SandboxEvent = Infer<typeof sandboxEvent>
+export const sandboxGap = obj({ id: optStr, category: str, reason: str, detail: withDefault(str, ""), lost_count: optInt, from: optStr, to: optStr })
+export type SandboxGap = Infer<typeof sandboxGap>
+export const sandboxEventsPage = obj({
+  items: arr(sandboxEvent),
+  page: pageInfo,
+  after: int,
+  next_after: int,
+  session: obj({ id: str, state: str }),
+  terminal: bool,
+  coverage: withDefault(record(str), {}),
+  gaps: withDefault(arr(sandboxGap), []),
+  limitations,
+})
+export type SandboxEventsPage = Infer<typeof sandboxEventsPage>
+export const sandboxReport = obj({
+  id: optStr,
+  final: bool,
+  session_id: str,
+  backend_id: str,
+  artifact_id: str,
+  artifact_sha256: str,
+  state: str,
+  executed: bool,
+  network_policy: str,
+  window: withDefault(nullable(obj({ started_at: optStr, ended_at: optStr, duration_s: withDefault(nullable(num), null) })), null),
+  generated_at: str,
+  observation: obj({ complete: bool, warning: optStr }),
+  interpretation: str,
+  warnings: withDefault(strs, []),
+  summary: obj({ events_total: optInt, by_category: withDefault(record(record(int)), {}) }),
+  highlights: withDefault(arr(obj({ kind: str, summary: str, values: withDefault(arr(obj({ value: str, count: int })), []), event_ids: withDefault(strs, []) })), []),
+  coverage: withDefault(record(str), {}),
+  gaps: withDefault(arr(sandboxGap), []),
+  risk: obj({ level: str, factors: withDefault(arr(obj({ text: str, event_ids: withDefault(strs, []) })), []) }),
+  escalation: obj({ recommended: bool, recommendation: withDefault(str, ""), reasons: withDefault(strs, []) }),
+  simulated_internet: withDefault(nullable(availability), null),
+  limitations,
+  evidence_id: optStr,
+  digest: optStr,
+})
+export type SandboxReport = Infer<typeof sandboxReport>
+export const sandboxReportEnvelope = obj({ report: sandboxReport, session: obj({ id: str, state: str }) })
+
+// ---------------------------------------------------------------- History (Agent 9, docs/api/history.md)
+
+export const AT_QUALITIES = ["observed", "collected", "estimated", "missing"] as const
+export const historyIdentity = obj({
+  type: str,
+  key: optStr,
+  quality: optStr,
+  pid: optInt,
+  created_utc: optStr,
+  name: optional(nullable(str)),
+  path: optional(nullable(str)),
+  sha256: withDefault(strs, []),
+})
+export type HistoryIdentity = Infer<typeof historyIdentity>
+export const timelineItem = obj({
+  id: str,
+  at: optStr,
+  at_quality: withDefault(str, "missing"),
+  kind: str,
+  source: withDefault(str, ""),
+  summary: withDefault(str, ""),
+  evidence_ref: optStr,
+  history_ref: optStr,
+  process: withDefault(nullable(obj({ pid: optInt, created: optStr })), null),
+  relation: optStr,
+  correlation: withDefault(obj({ basis: withDefault(str, ""), note: optStr, delta_s: withDefault(nullable(num), null) }), { basis: "", note: null, delta_s: null }),
+  trust_class: optStr,
+  duplicates: withDefault(arr(unknownValue), []),
+  superseded_by: optStr,
+})
+export type TimelineItem = Infer<typeof timelineItem>
+export const timelineGap = obj({ from: str, to: str, reason: str })
+export const timeline = obj({
+  investigation_id: str,
+  identity: withDefault(nullable(historyIdentity), null),
+  items: arr(timelineItem),
+  gaps: withDefault(arr(timelineGap), []),
+  page: pageInfo,
+  limitations,
+})
+export type Timeline = Infer<typeof timeline>
+
+export const FP_DECISIONS = ["false_positive", "true_positive", "benign_expected", "needs_more_info", "inconclusive"] as const
+export type FpDecision = (typeof FP_DECISIONS)[number]
+export const fpReview = obj({
+  id: str,
+  seq: int,
+  investigation_id: optStr,
+  subject: withDefault(record(unknownValue), {}),
+  rule_id: optStr,
+  decision: oneOf(FP_DECISIONS),
+  note: withDefault(str, ""),
+  evidence_refs: withDefault(strs, []),
+  supersedes: optStr,
+  actor: withDefault(str, "user"),
+  created_at: str,
+})
+export type FpReview = Infer<typeof fpReview>
+
+export const replayRulesResult = obj({
+  evidence_id: str,
+  kind: str,
+  original: flagList,
+  replayed: flagList,
+  added: flagList,
+  removed: flagList,
+  status: str,
+  notes: withDefault(strs, []),
+})
+export const replayRulesComparison = obj({ counts: withDefault(record(int), {}), changed_evidence: withDefault(arr(unknownValue), []), all_same: bool })
+const verdictPair = withDefault(nullable(obj({ verdict: optStr, confidence: optStr })), null)
+export const replayAiComparison = obj({
+  verdict_same: withDefault(nullable(bool), null),
+  confidence_same: withDefault(nullable(bool), null),
+  model_same: withDefault(nullable(bool), null),
+  evidence_same: withDefault(nullable(bool), null),
+  prompt_same: withDefault(nullable(bool), null),
+  cached: withDefault(nullable(bool), null),
+  from: verdictPair,
+  to: verdictPair,
+})
+export const replay = obj({
+  id: str,
+  investigation_id: str,
+  mode: oneOf(["rules", "ai"] as const),
+  status: str,
+  job_id: optStr,
+  original: withDefault(record(unknownValue), {}),
+  replayed: withDefault(nullable(record(unknownValue)), null),
+  comparison: withDefault(nullable(record(unknownValue)), null),
+  versions: withDefault(record(unknownValue), {}),
+  limitations,
+  created_at: str,
+  completed_at: optStr,
+  executed_anything: withDefault(bool, false),
+})
+export type Replay = Infer<typeof replay>
+export const replayAccepted = obj({ job, estimate: withDefault(unknownValue, null), replay })
+
+export const watchHit = obj({
+  id: str,
+  seq: int,
+  watchlist_id: str,
+  at: str,
+  subject_type: str,
+  subject_key: str,
+  summary: withDefault(str, ""),
+  data: withDefault(record(unknownValue), {}),
+  retroactive: withDefault(bool, false),
+})
+export type WatchHit = Infer<typeof watchHit>
+export const watchHitsPage = obj({ items: arr(watchHit), page: pageInfo, next_after: int })
+export const WATCH_KINDS = ["sha256", "path", "name", "ip", "host", "port", "signer"] as const
+export const watchlist = obj({
+  id: str,
+  name: str,
+  kind: str,
+  value: str,
+  note: withDefault(str, ""),
+  created_at: str,
+  deleted_at: optStr,
+  status: str,
+  hits: withDefault(int, 0),
+  last_hit_at: optStr,
+  notification: withDefault(str, ""),
+  retroactive_hits: optional(int),
+})
+export type Watchlist = Infer<typeof watchlist>
+
+const optText = optional(nullable(str))
+export const history = obj({
+  investigation_id: str,
+  identity: withDefault(nullable(historyIdentity), null),
+  first_seen: optStr,
+  last_seen: optStr,
+  recorded: withDefault(bool, false),
+  ended_at: optStr,
+  file: withDefault(nullable(obj({ path: optStr, first_seen: optStr, last_seen: optStr, identities: withDefault(int, 0) })), null),
+  versions: withDefault(arr(obj({ path: optText, sha256: optText, source: optText, signer: optText, first_seen: optText, last_seen: optText, at: optText, kind: optText, summary: optText })), []),
+  hash_changes: withDefault(arr(obj({ id: str, at: optStr, at_quality: withDefault(str, ""), kind: str, summary: withDefault(str, ""), data: withDefault(record(unknownValue), {}) })), []),
+  pid_reuse: withDefault(arr(obj({ key: str, name: optStr, created_utc: optStr, first_seen: optStr, last_seen: optStr, note: withDefault(str, "") })), []),
+  rule_events: withDefault(arr(obj({ id: str, at: optStr, type: str, rule_id: optStr, sha256: optStr, basis: withDefault(str, "") })), []),
+  fp_reviews: withDefault(arr(fpReview), []),
+  replays: withDefault(arr(replay), []),
+  watch_hits: withDefault(arr(watchHit), []),
+  limitations,
+})
+export type History = Infer<typeof history>
+
+export const graphNode = obj({ id: str, type: str, label: str, props: withDefault(record(unknownValue), {}) })
+export type GraphNode = Infer<typeof graphNode>
+export const graphEdge = obj({
+  id: str,
+  from: str,
+  to: str,
+  type: str,
+  provenance: withDefault(obj({ source: withDefault(str, ""), detail: optStr }), { source: "", detail: null }),
+  observed_at: optStr,
+  certainty: str,
+  props: optional(record(unknownValue)),
+})
+export type GraphEdge = Infer<typeof graphEdge>
+export const graph = obj({ root: str, depth: int, limit: int, nodes: arr(graphNode), edges: arr(graphEdge), truncated: bool, limitations })
+export type Graph = Infer<typeof graph>
+
+export const BASELINE_SCOPES = ["executables", "services", "scheduled_tasks", "autoruns", "signatures", "network"] as const
+export const baseline = obj({
+  id: str,
+  name: str,
+  version: int,
+  status: oneOf(["draft", "approved", "superseded"] as const),
+  scope: withDefault(strs, []),
+  window_days: int,
+  item_count: withDefault(int, 0),
+  counts: withDefault(record(int), {}),
+  digest: str,
+  notes: withDefault(str, ""),
+  created_at: str,
+  approved_at: optStr,
+  approval_id: optStr,
+  superseded_by: optStr,
+  trusted: withDefault(bool, false),
+  effect: withDefault(str, ""),
+  approval_action: optStr,
+  limitations,
+})
+export type Baseline = Infer<typeof baseline>
+export const baselineItem = obj({ key: str, scope: withDefault(str, ""), label: withDefault(str, ""), attrs: withDefault(record(unknownValue), {}) })
+export type BaselineItem = Infer<typeof baselineItem>
+export const baselineComparison = obj({
+  id: str,
+  baseline_id: str,
+  baseline_name: withDefault(str, ""),
+  baseline_version: withDefault(int, 0),
+  baseline_status: withDefault(str, ""),
+  window_days: int,
+  generated_at: str,
+  counts: withDefault(record(int), {}),
+  added: withDefault(arr(baselineItem), []),
+  removed: withDefault(arr(baselineItem), []),
+  changed: withDefault(arr(obj({ key: str, scope: withDefault(str, ""), label: withDefault(str, ""), changes: withDefault(arr(obj({ field: str, kind: str, before: withDefault(unknownValue, null), after: withDefault(unknownValue, null) })), []) })), []),
+  not_rechecked: withDefault(arr(baselineItem), []),
+  stale_exclusions: withDefault(
+    arr(obj({ type: str, id: str, kind: optStr, value: withDefault(unknownValue, null), module: optStr, status: str, last_matched_at: optStr, reason: withDefault(str, "") })),
+    [],
+  ),
+  truncated: withDefault(bool, false),
+  sources: withDefault(record(unknownValue), {}),
+  evidence_id: optStr,
+  limitations,
+})
+export type BaselineComparison = Infer<typeof baselineComparison>
+
+export const detector = obj({
+  id: str,
+  kind: withDefault(str, ""),
+  name: withDefault(str, ""),
+  status: str,
+  reason: optStr,
+  last_observed_at: optional(nullable(str)),
+  coverage_ratio: optional(nullable(num)),
+  covered_seconds: optional(nullable(num)),
+  window_hours: optional(nullable(num)),
+  intervals: optional(nullable(int)),
+  gaps: optional(arr(obj({ from: str, to: str, seconds: withDefault(nullable(num), null) }))),
+  errors: optional(nullable(int)),
+  last_error: optional(unknownValue),
+  recorder: optional(nullable(record(unknownValue))),
+  processes: optional(nullable(int)),
+  without_signature: optional(nullable(int)),
+  last_finished_at: optional(nullable(str)),
+  last_success_at: optional(nullable(str)),
+  ran_elevated: optional(nullable(bool)),
+  items: optional(nullable(int)),
+  items_truncated: optional(bool),
+  runs_recorded: optional(nullable(int)),
+  recent: optional(arr(obj({ finished_at: optStr, status: str, flag_counts: withDefault(record(int), {}) }))),
+})
+export type Detector = Infer<typeof detector>
+export const detectorHealth = obj({ detectors: arr(detector), hooks: obj({ live: bool, module: bool }), generated_at: optStr, limitations })
+export type DetectorHealth = Infer<typeof detectorHealth>
+
+export const storage = obj({
+  database: obj({ size_bytes: int, wal_bytes: withDefault(int, 0), free_pages_bytes: withDefault(int, 0), note: optStr }),
+  disk: obj({ total_bytes: optInt, free_bytes: optInt }),
+  tables: arr(obj({ name: str, rows: int, oldest: optStr, newest: optStr, cleanup: str })),
+  retention: obj({ days: int, setting: str, cutoff: str, eligible: withDefault(record(int), {}) }),
+  cleanup: obj({ route: str, approval_action: str, approval_request: approvalRequest }),
+  generated_at: optStr,
+  limitations,
+})
+export type Storage = Infer<typeof storage>
+export const cleanupResult = obj({ cutoff: str, deleted: withDefault(record(int), {}), total: int, completed_at: str })
+export type CleanupResult = Infer<typeof cleanupResult>
+
+export const EXPORT_FORMATS = ["md", "json", "html"] as const
+export type ExportFormat = (typeof EXPORT_FORMATS)[number]
+export const exportResult = obj({
+  id: str,
+  filename: str,
+  media_type: str,
+  content: str,
+  size: int,
+  sha256: str,
+  include_raw: bool,
+  redacted: bool,
+  created_at: str,
+  limitations,
+})
+export type ExportResult = Infer<typeof exportResult>
