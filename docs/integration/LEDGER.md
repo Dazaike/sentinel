@@ -160,6 +160,10 @@ History & correlation (Agent 9, `sentinel/history`, migrations 700–799).
 | 6 Deep analysis | `agent/06-deep` | `C:/Users/user/sentinel-wt/a06` | `50d574f` (static merged) |
 
 Deviation (lead): Agents 7 and 9 started before static analysis and the frontend finished merging, because neither depends on them (they consume static evidence only as generic evidence rows). Agent 6 (deep) waits for the static merge.
+
+| 10 QA | `agent/10-qa` | `C:/Users/user/sentinel-wt/a10` | `5dd3015` (all backends integrated; frontend pass 2 pending) |
+
+QA phase 1 (backend/integration) runs in parallel with frontend pass 2; phase 2 (UI audit) starts after the frontend merge.
 ## 9b. Foundation freeze notes (Wave 0 review)
 
 - Reviewed: HTTP checks, approvals (atomic consume, session-bound), outbound (pinning, redirect re-validation, HTTPS-only public), artifacts, composition root, server.py hook (additive, 34 lines). 124 tests green at merge.
