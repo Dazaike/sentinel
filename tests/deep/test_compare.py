@@ -223,7 +223,7 @@ class CompareTests(DeepTestCase):
 
 class CompositionTests(DeepTestCase):
     def test_composes_with_production_packages(self):
-        with AppEnv(packages=list(DEFAULT_PACKAGES) + ["sentinel.deep"]) as env:
+        with AppEnv(packages=list(dict.fromkeys([*DEFAULT_PACKAGES, "sentinel.deep"]))) as env:
             self.assertEqual([p for p in env.ctx.packages if not p["ok"]], [])
             routes = env.app.router.routes()
             keys = [(r["method"], r["path"]) for r in routes]
