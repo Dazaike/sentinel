@@ -8,6 +8,8 @@ Safety rules:
   forms, scripts or external resources; a strict CSP meta allows only the one hashed inline stylesheet); Markdown
   through backslash escapes of every punctuation character that could form markup, links, autolinks or HTML, and
   raw data only inside fences longer than any backtick run it contains; JSON with ``<``, ``>``, ``&`` escaped;
+- bidi embedding/override/isolate controls (U+202A-202E, U+2066-2069) are stripped from every format (raw data too), so
+  a sample-controlled name such as ``invoice<U+202E>fdp.exe`` cannot display reordered in the report;
 - the report is returned to the caller; nothing is fetched, uploaded or written elsewhere.
 """
 import base64
@@ -31,6 +33,7 @@ MAX_REPORT_BYTES = 8 * 1024 * 1024
 EXPORT_RAW_PARAMS_SCHEMA = {"type": "object", "required": ["format"], "additionalProperties": False,
                             "properties": {"format": {"enum": list(FORMATS)}}}
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#+\-.!|~:&\"'=])")
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 STYLE = ("body{font-family:system-ui,sans-serif;margin:2rem;color:#111}table{border-collapse:collapse;width:100%;margin:1rem 0}"
          "td,th{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top;font-size:13px;word-break:break-word}"
          "pre{white-space:pre-wrap;word-break:break-all;background:#f5f5f5;padding:8px;font-size:12px}"
@@ -108,10 +111,12 @@ def build_report(ctx, inv_id, *, include_raw):
 def render(report, fmt):
     if fmt == "json":
         text = json.dumps(report, indent=2, ensure_ascii=False, sort_keys=True)
-        return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    if fmt == "md":
-        return _markdown(report)
-    return _html(report)
+        text = text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    elif fmt == "md":
+        text = _markdown(report)
+    else:
+        text = _html(report)
+    return _BIDI.sub("", text)
 
 
 def export(ctx, inv_id, fmt, *, include_raw, approval_id=None, request_id=None):

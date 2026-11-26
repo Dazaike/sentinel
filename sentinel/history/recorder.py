@@ -117,6 +117,10 @@ def extract_items(mid, result):
     return items, truncated
 
 
+class _Stopped(Exception):
+    """Raised inside the worker when ``stop()`` was requested mid-batch; the open transaction rolls back."""
+
+
 class Recorder:
     def __init__(self, ctx, *, queue_size=QUEUE_SIZE, min_interval_s=MIN_INTERVAL_S, start=True):
         self.ctx = ctx
@@ -188,20 +192,31 @@ class Recorder:
         self._thread = threading.Thread(target=self._run, name="sentinel-history-recorder", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout=2.0):
+    def stop(self, timeout=10.0):
+        """Signal the worker and join it (bounded). A batch in progress aborts at its next row and rolls back, so the worker
+        stops touching the database before this returns. Returns True if the worker is no longer running."""
         self._stop.set()
         t = self._thread
         if t and t.is_alive() and t is not threading.current_thread():
             t.join(timeout)
+        return not (t and t.is_alive())
 
     @property
     def alive(self):
         return bool(self._thread and self._thread.is_alive())
 
-    def _app_closed(self):
-        # App.close() has no package hook; JobManager.shutdown() sets this event (see handoff: proposed close hook).
-        ev = getattr(getattr(self.ctx, "jobs", None), "_stopping", None)
-        return bool(ev is not None and ev.is_set())
+    def _checkpoint(self):
+        """Abort the worker's current batch once stop() was requested (no-op on other threads)."""
+        if self._stop.is_set() and threading.current_thread() is self._thread:
+            raise _Stopped()
+
+    def _reset_state(self):
+        # An aborted batch rolled back its rows; drop the in-memory state it may have advanced (reloaded from the DB later).
+        self._cov.clear()
+        self._procs.clear()
+        self._conns.clear()
+        self._hash.clear()
+        self._prev_keys = set()
 
     def _run(self):
         try:
@@ -209,8 +224,6 @@ class Recorder:
                 try:
                     item = self.q.get(timeout=0.25)
                 except queue.Empty:
-                    if self._app_closed():
-                        break
                     continue
                 self.process(item)
         finally:
@@ -232,6 +245,7 @@ class Recorder:
         t0 = time.perf_counter()
         try:
             with self._lock:
+                self._checkpoint()
                 if item[0] == "live":
                     self._process_live(item[1], item[2], item[3])
                 elif item[0] == "module":
@@ -239,6 +253,10 @@ class Recorder:
                 elif item[0] == "error":
                     self._process_error(item[1], item[2], item[3])
             self.stats["processed"] += 1
+        except _Stopped:
+            with self._lock:
+                self._reset_state()
+            log.debug("history recorder stopped; %s batch discarded", item[0])
         except Exception as e:  # noqa: BLE001 - the recorder must never die
             self.stats["errors"] += 1
             self.stats["last_error"] = f"{type(e).__name__}"
@@ -404,9 +422,11 @@ class Recorder:
                     index[p["pid"]] = (key, qual, created, p)
             keys_now = set()
             for pid, (key, qual, created, p) in index.items():
+                self._checkpoint()
                 keys_now.add(key)
                 self._process_proc(conn, key, qual, created, p, index, at, quality, at_e, throttle)
             for key in self._prev_keys - keys_now:
+                self._checkpoint()
                 st = self._procs.get(key)
                 if not st:
                     continue
@@ -418,6 +438,7 @@ class Recorder:
                 self._procs.pop(key, None)
             self._prev_keys = keys_now
             for c in conns or []:
+                self._checkpoint()
                 if isinstance(c, dict):
                     self._process_conn(conn, c, index, at, quality, at_e, throttle)
             if len(self._procs) > STATE_CAP:
@@ -677,6 +698,7 @@ class Recorder:
 
             keys = set()
             for it in items:
+                self._checkpoint()
                 keys.add(it["key"])
                 idig = digest({"data": it["data"], "flags": it["flags"]})
                 pn = path_norm(it["path"])
@@ -711,6 +733,7 @@ class Recorder:
                 gone = conn.execute("SELECT key, category, data FROM hist_item WHERE module = ? AND (last_scan_id IS NULL OR last_scan_id <> ?)"
                                     " AND last_seen <= ?", (mid, scan_id, at)).fetchall()
                 for key, category, data in gone:
+                    self._checkpoint()
                     if key in keys:
                         continue
                     ev("item.removed", key, f"{mid}: {category} entry no longer reported: {clip(key, 160)}",

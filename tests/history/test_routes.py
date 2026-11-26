@@ -49,7 +49,8 @@ class WatchlistRouteTests(unittest.TestCase):
             self.assertEqual(env.client.get("/watchlists").json()["page"]["total"], 0)
             self.assertEqual(env.client.get("/watchlists?include_deleted=true").json()["page"]["total"], 1)
             for bad in ({"kind": "port", "value": "70000"}, {"kind": "ip", "value": "1.2.3"}, {"kind": "sha256", "value": "zz"},
-                        {"kind": "regex", "value": ".*"}, {"kind": "name", "value": "*.exe"}):
+                        {"kind": "regex", "value": ".*"}, {"kind": "name", "value": "*.exe"}, {"kind": "host", "value": "*.com"},
+                        {"kind": "host", "value": "*.test."}, {"kind": "host", "value": "*"}, {"kind": "host", "value": "localhost"}):
                 self.assertEqual(env.client.post("/watchlists", {"name": "b", **bad}).status, 422, bad)
             env.client.post("/watchlists", {"name": "host", "kind": "host", "value": "*.example.test"})
             feed(env, [proc()], [conn(host="a.example.test")])
@@ -123,6 +124,14 @@ class HealthStorageTests(unittest.TestCase):
             r = env.client.post("/storage/cleanup", {"approval_id": apv})
             self.assertEqual(r.status, 403)
             self.assertEqual(r.json()["error"]["details"]["reason"], "changed")
+
+    def test_cleanup_binder_requires_history_scope_target(self):
+        with history_env() as env:
+            for target in ({}, {"scope": "all"}, {"scope": "history", "extra": 1}, {"investigation_id": "inv_" + "0" * 28}):
+                r = env.client.post("/approvals", {"action": "history.storage_cleanup", "target": target, "params": {},
+                                                   "confirm": True})
+                self.assertEqual(r.status, 422, (target, r.body[:200]))
+            approve(env, "history.storage_cleanup", {"scope": "history"}, {})
 
 
 class CompositionTests(unittest.TestCase):

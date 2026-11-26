@@ -107,6 +107,22 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(md("line1\nline2"), "line1 line2")
         self.assertEqual(md("<b>"), r"\<b\>")
 
+    def test_bidi_controls_stripped_in_every_format(self):
+        bidi = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+        with history_env() as env:
+            p = proc(name="invoice\u202efdp.exe", path="C:\\Fixtures\\invoice\u202efdp.exe", title="t" + bidi)
+            env.legacy.live["procs"] = [p]
+            feed(env, [p])
+            inv = env.client.post("/investigations", {"target": {"type": "process", "pid": 4242}, "notes": "n" + bidi}).json()["id"]
+            env.client.post("/fp-reviews", {"investigation_id": inv, "decision": "needs_more_info", "note": "r\u2067x\u2069"})
+            for fmt in ("md", "html", "json"):
+                doc = env.client.post(f"/investigations/{inv}/export", {"format": fmt}).json()["content"]
+                self.assertFalse(set(doc) & set(bidi), fmt)
+                self.assertIn("invoicefdp", doc.replace("\\", ""), fmt)
+            raw = render(build_report(env.ctx, inv, include_raw=True), "json")
+            self.assertFalse(set(raw) & set(bidi))
+            json.loads(raw)
+
     def test_raw_requires_approval(self):
         with history_env() as env:
             inv = self._setup(env)

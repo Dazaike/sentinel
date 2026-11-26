@@ -338,5 +338,40 @@ class HookTests(unittest.TestCase):
             self.assertTrue(r.offer_live([], [], 0))
 
 
+class ShutdownTests(unittest.TestCase):
+    def test_app_close_stops_and_joins_worker(self):
+        with history_env() as env:
+            r = rec(env)
+            self.assertTrue(r.alive)
+        self.assertFalse(r.alive)  # App.close() -> HistoryService.close() joined the worker before db.close_all()
+
+    def test_close_aborts_batch_in_progress_and_rolls_back(self):
+        with history_env() as env:
+            svc = env.ctx.services["history"]
+            r = svc.recorder
+            started = threading.Event()
+            original = r._process_proc
+
+            def slow(*a, **kw):
+                started.set()
+                r._stop.wait(5)  # hold the batch open (inside its transaction) until close() is requested
+                return original(*a, **kw)
+
+            r._process_proc = slow
+            self.assertTrue(r.offer_live([proc(pid=i, start=START_A) for i in range(50)], [], env.ctx.clock.now().timestamp()))
+            self.assertTrue(started.wait(5))
+            t0 = time.monotonic()
+            svc.close()
+            self.assertLess(time.monotonic() - t0, 5)
+            self.assertFalse(r.alive)
+            self.assertEqual(r.stats["errors"], 0)
+            self.assertEqual(env.ctx.db.scalar("SELECT COUNT(*) FROM hist_process"), 0)  # aborted batch rolled back
+            self.assertEqual(env.ctx.db.scalar("SELECT COUNT(*) FROM hist_coverage"), 0)
+            self.assertEqual(r._procs, {})
+            # the recorder can still be driven synchronously (stop only aborts the worker thread)
+            feed(env, [proc()])
+            self.assertEqual(env.ctx.db.scalar("SELECT COUNT(*) FROM hist_process"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
