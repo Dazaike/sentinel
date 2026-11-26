@@ -78,6 +78,28 @@ class IndicatorTests(unittest.TestCase):
                 norm("url", f"https://cdn.example.com/x?{q}", "full_url")
             self.assertEqual(cm.exception.code, "sensitive_url")
 
+    def test_full_url_secret_names_matched_per_token(self):
+        """QA-48: secret words are matched on name tokens, so ordinary names are only dropped, never refused."""
+        for q in ("sessionToken=QaT1", "accessToken=QaT2", "PHPSESSID=QaT3", "jsessionid=QaT4", "apikey=QaT5",
+                  "%74oken=QaT6", "AWSAccessKeyId=QaT7", "X-Goog-Credential=QaT8", "sig=QaT9", "user=QaT10", "email=QaT11",
+                  "auth_code=QaT12", "csrfToken=QaT13", "token2=QaT14"):
+            with self.subTest(q=q), self.assertRaises(I.IndicatorError) as cm:
+                norm("url", f"https://cdn.example.com/x?{q}", "full_url")
+            self.assertEqual(cm.exception.code, "sensitive_url")
+        for q in ("keyword=malware", "side=left", "codec=h264", "assessment=1", "design=2", "gmail_ref=x", "author=a",
+                  "passage=3", "monkey=4"):
+            with self.subTest(q=q):
+                self.assertEqual(norm("url", f"https://cdn.example.com/x?{q}&id=1", "full_url")["value"],
+                                 "https://cdn.example.com/x?id=1")
+
+    def test_full_url_path_parameters_dropped(self):
+        """QA-47: ``;name=value`` path parameters (session ids) never reach a provider."""
+        for url, want in (("https://cdn.example.com/app/login.jsp;jsessionid=QaSess01", "https://cdn.example.com/app/login.jsp"),
+                          ("https://cdn.example.com/dl;sid=QaSid02/p.exe;v=1?id=7", "https://cdn.example.com/dl/p.exe?id=7"),
+                          ("https://cdn.example.com/;x=1", "https://cdn.example.com/")):
+            with self.subTest(url=url):
+                self.assertEqual(norm("url", url, "full_url")["value"], want)
+
 
 class SanitizeTests(unittest.TestCase):
     def test_clean(self):
@@ -102,6 +124,12 @@ class SanitizeTests(unittest.TestCase):
         self.assertIn("\uff3bclick\uff3d(javascript[:]alert(4))", s)
         self.assertEqual(clean(s, 2000), s)  # idempotent: re-sanitizing stored text is a no-op
         self.assertEqual(clean("Trojan.Win32 (generic) [.] x", 100), "Trojan.Win32 (generic) [.] x")
+
+    def test_clean_keeps_non_tag_angle_text(self):
+        """QA-49: ``<`` followed by a space never opens a tag, so the text is kept with fullwidth brackets."""
+        self.assertEqual(clean("if size < max and flag > 0"), "if size \uff1c max and flag \uff1e 0")
+        self.assertEqual(clean("< script>x"), "\uff1c script\uff1ex")
+        self.assertEqual(clean("a <b>bold</b> c"), "a bold c")
 
 
 class ParsingTests(unittest.TestCase):

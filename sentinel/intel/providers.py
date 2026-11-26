@@ -219,9 +219,10 @@ class URLhaus(RemoteProvider):
     auth_header = "Auth-Key"
     adapter_version = "uh-v1.1"
     terms_note = ("abuse.ch URLhaus API (Auth-Key). Host lookups send only the domain/IP; full-URL lookups send the URL "
-                  "(userinfo/fragment stripped) only when explicitly selected. Listed URLs are never visited. "
+                  "(userinfo, fragment, path parameters and non-allow-listed query parameters stripped) only when "
+                  "explicitly selected. Listed URLs are never visited. "
                   "A host listing can reflect one compromised path on shared hosting/CDN, not the whole host.")
-    REF = re.compile(r"^https://urlhaus\.abuse\.ch/(?:url/\d{1,12}|host/[A-Za-z0-9.:\[\]-]{1,260})/$")
+    REF = re.compile(r"^https://urlhaus\.abuse\.ch/(?:url/\d{1,12}|host/[A-Za-z0-9.:\[\]-]{1,260})/\Z")
 
     def build(self, ind, api_key):
         if ind["type"] == "url":
