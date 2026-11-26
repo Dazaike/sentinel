@@ -694,8 +694,12 @@ def v1_dispatch(h):
     if p != "/api/v1" and not p.startswith("/api/v1/"):
         return False
     if V1 is None:
+        n = int(h.headers.get("Content-Length") or 0) if (h.headers.get("Content-Length") or "").isdigit() else 0
+        if 0 < n <= 65536:  # drain a small unread body so Windows does not reset the reply away
+            h.rfile.read(n)
+        rid = "req_" + secrets.token_hex(8)
         h._send(503, {"error": {"code": "v1_unavailable", "message": "The v1 API is not available; legacy endpoints still work.",
-                                "request_id": None}})
+                                "request_id": rid}}, headers={"X-Request-Id": rid})
         return True
     return V1.handle(h)
 
@@ -710,11 +714,13 @@ class H(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":")[0]
         return host in ("127.0.0.1", "localhost")
 
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=None):
         b = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
