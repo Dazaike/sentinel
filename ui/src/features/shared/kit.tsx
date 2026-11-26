@@ -167,6 +167,38 @@ export function JsonText({ value, max = 20_000, className }: { value: unknown; m
   )
 }
 
+/** Owner-supplied limitations, always visible next to what they qualify. */
+export function Limitations({ items, className }: { items: readonly string[]; className?: string }) {
+  if (!items.length) return null
+  return (
+    <ul className={cn("my-1 grid gap-0.5 text-[11px] text-muted-foreground", className)} aria-label="Limitations">
+      {items.map((l, i) => (
+        <li key={i} className="break-words">
+          {l}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Untrusted multi-line text (sample, tool or model output) as escaped, bounded monospace text with a visible label. */
+export function UntrustedText({ label, text, max = 200_000, className }: { label: string; text: string; max?: number; className?: string }) {
+  const id = useId()
+  const cut = text.length > max
+  return (
+    <figure className={cn("my-2", className)}>
+      <figcaption id={id} className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-med">
+        <Icon icon={Alert02Icon} className="size-3" />
+        {label}
+      </figcaption>
+      <pre aria-labelledby={id} tabIndex={0} className="max-h-[32rem] overflow-auto rounded-md border bg-panel px-2.5 py-2 font-mono text-[11px] leading-normal whitespace-pre">
+        {cut ? text.slice(0, max) : text}
+        {cut && `\n… ${text.length - max} more characters not shown`}
+      </pre>
+    </figure>
+  )
+}
+
 export function Pager({
   offset,
   limit,

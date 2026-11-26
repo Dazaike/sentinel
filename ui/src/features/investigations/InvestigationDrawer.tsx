@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react"
 import { Cancel01Icon, RefreshIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -6,7 +6,7 @@ import { Icon } from "@/components/common"
 import { ResearchTab } from "@/features/research/ResearchTab"
 import { RulesTab } from "@/features/rules/RulesTab"
 import { StaticTab } from "@/features/static/StaticTab"
-import { CopyValue, ErrorNotice, Loading, nativeSelectClass, textareaClass, Unavailable } from "@/features/shared/kit"
+import { CopyValue, ErrorNotice, Loading, nativeSelectClass, textareaClass } from "@/features/shared/kit"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/features/shared/layout"
 import { useAction } from "@/features/shared/useV1"
 import { fmtTime } from "@/lib/format"
@@ -17,18 +17,27 @@ import { STATUS_LABEL } from "./evidence"
 import { EvidenceTab } from "./EvidenceTab"
 import { OverviewTab } from "./OverviewTab"
 
-/** Capabilities that arrive with the advanced-analysis integration (pass 2). */
-const LATER = "Available after advanced analysis integration."
+// Advanced tabs load on first use (separate chunks).
+const BehaviorTab = lazy(() => import("@/features/history/BehaviorTab").then((m) => ({ default: m.BehaviorTab })))
+const TimelineTab = lazy(() => import("@/features/history/TimelineTab").then((m) => ({ default: m.TimelineTab })))
+const GraphTab = lazy(() => import("@/features/history/GraphTab").then((m) => ({ default: m.GraphTab })))
+const HistoryTab = lazy(() => import("@/features/history/HistoryTab").then((m) => ({ default: m.HistoryTab })))
+const ReplayExportTab = lazy(() => import("@/features/history/replay").then((m) => ({ default: m.ReplayExportTab })))
+
 const TABS = [
   { v: "overview", label: "Overview" },
   { v: "evidence", label: "Evidence" },
   { v: "research", label: "Research" },
-  { v: "static", label: "Static" },
-  { v: "behavior", label: "Behavior", unavailable: LATER },
-  { v: "timeline", label: "Timeline", unavailable: LATER },
+  { v: "static", label: "Static & deep" },
+  { v: "behavior", label: "Behavior" },
+  { v: "timeline", label: "Timeline" },
+  { v: "graph", label: "Graph" },
   { v: "rules", label: "Rules" },
-  { v: "history", label: "History", unavailable: LATER },
+  { v: "history", label: "History" },
+  { v: "report", label: "Replay & export" },
 ] as const
+
+const Lazy = ({ children }: { children: ReactNode }) => <Suspense fallback={<Loading />}>{children}</Suspense>
 
 function ReviewState({ inv, onSaved }: { inv: Investigation; onSaved: () => void }) {
   const [notes, setNotes] = useState(inv.notes)
@@ -135,7 +144,7 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
           <Tabs value={tab} onValueChange={go} className="flex min-h-0 flex-1 flex-col">
             <TabsList aria-label="Investigation sections">
               {TABS.map((t) => (
-                <TabsTrigger key={t.v} value={t.v} unavailable={"unavailable" in t} aria-description={"unavailable" in t ? t.unavailable : undefined}>
+                <TabsTrigger key={t.v} value={t.v}>
                   {t.label}
                 </TabsTrigger>
               ))}
@@ -174,11 +183,31 @@ export function InvestigationDrawer({ id, onClose, onChanged }: { id: string; on
             <TabsContent value="rules">
               <RulesTab investigationId={inv.id} evidenceIds={evidenceIds} analyses={analyses} />
             </TabsContent>
-            {TABS.filter((t) => "unavailable" in t).map((t) => (
-              <TabsContent key={t.v} value={t.v}>
-                <Unavailable title={`${t.label} is not available yet`} reason={"unavailable" in t ? t.unavailable : ""} />
-              </TabsContent>
-            ))}
+            <TabsContent value="behavior">
+              <Lazy>
+                <BehaviorTab investigationId={inv.id} targetArtifactId={inv.target.type === "artifact" ? inv.target.id : null} evidence={evidence} />
+              </Lazy>
+            </TabsContent>
+            <TabsContent value="timeline">
+              <Lazy>
+                <TimelineTab investigationId={inv.id} onEvidence={showEvidence} />
+              </Lazy>
+            </TabsContent>
+            <TabsContent value="graph">
+              <Lazy>
+                <GraphTab investigationId={inv.id} />
+              </Lazy>
+            </TabsContent>
+            <TabsContent value="history">
+              <Lazy>
+                <HistoryTab investigationId={inv.id} evidenceIds={evidenceIds} />
+              </Lazy>
+            </TabsContent>
+            <TabsContent value="report" forceMount={keep("report")}>
+              <Lazy>
+                <ReplayExportTab investigationId={inv.id} />
+              </Lazy>
+            </TabsContent>
           </Tabs>
         </>
       )}

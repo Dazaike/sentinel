@@ -1,9 +1,10 @@
-# Sentinel investigation UI — frontend contract (Agent 8, pass 1 + 1b)
+# Sentinel investigation UI — frontend contract (Agent 8, pass 1 + 1b + 2)
 
 React 19 + Vite + Tailwind 4 + shadcn (`radix-mira`, hugeicons), same toolchain as the existing dashboard. No new
 dependencies. This document lists the screens, the exact `/api/v1` calls each makes and the bodies the UI sends.
-Pass 1b reconciled every call with the merged backends (`docs/api/ai.md`, `intel.md`, `rules.md`, `static.md`). The
-UI's response validators were checked against responses captured from `AppEnv(packages=DEFAULT_PACKAGES)` (§5).
+Pass 1b reconciled every call with the merged backends (`docs/api/ai.md`, `intel.md`, `rules.md`, `static.md`); pass 2
+added the deep analysis, sandbox and history screens (`deep.md`, `sandbox.md`, `history.md`). The UI's response
+validators were checked against responses captured from `AppEnv(packages=DEFAULT_PACKAGES)` (§5).
 
 ## 1. Code layout
 
@@ -17,12 +18,14 @@ UI's response validators were checked against responses captured from `AppEnv(pa
 | `ui/src/lib/v1/sse.ts`, `jobs.ts` | Fetch-streaming SSE parser and `followJob`: `X-Token` + `Last-Event-ID`; falls back to `?after=` polling on a 429 stream cap, a non-SSE answer or dropped streams; seq de-dup; final `GET /jobs/:id`. |
 | `ui/src/lib/v1/approvals.ts` | The approval boundary (§4). |
 | `ui/src/lib/v1/present.ts` | Pure display logic: cost, tokens and time (unknown stays "unknown"); the budget/retry rule; redaction-placeholder segmentation (raw `<user>` and JSON-escaped `\u003cuser\u003e`); `aiContextDigest` (§2 Overview); intel cache state; public-indicator extraction; provider-link policy. |
-| `ui/src/features/**` | Screens, the shared kit, and typed fixtures under `**/__fixtures__/`. |
+| `ui/src/features/**` | Screens, the shared kit, and typed fixtures under `**/__fixtures__/`. Pass 2: `deep/` (DeepPanel, References, GhidraSettings, `share.ts`, `status.ts`), `sandbox/` (SandboxView, `session.tsx`, `gate.ts`), `history/` (Behavior, Timeline, Graph, History, `replay.tsx`, BaselinesView, HealthView, ServerApproval, `download.ts`, `logic.ts`), `shared/useFeatures.ts`. |
+| Lazy loading | `App.tsx` loads Investigations, Settings, Audit log, Sandbox lab, Baselines & watchlists and Health & storage with `React.lazy`; the investigation drawer, the deep panel and the Behavior/Timeline/Graph/History/Replay tabs are separate chunks too. Main chunk: 387 kB (was 638 kB). |
 
 ## 2. Screens
 
-The nav has Investigations, Audit log and Settings below Exclusions. These three use the full width; the live
-Inspector is hidden there. Existing views and the Inspector are unchanged apart from the Explain buttons.
+The nav has Investigations, Sandbox lab, Baselines & watchlists, Health & storage, Audit log and Settings below
+Exclusions. These use the full width; the live Inspector is hidden there. Existing views and the Inspector are
+unchanged apart from the Explain buttons.
 
 ### Explain entry points
 Explain buttons sit on Inspector processes and connections, on scan-module finding rows, and on flagged table rows in
@@ -36,8 +39,7 @@ Scans. Each calls `POST /investigations {target}` and opens the drawer.
 ### Investigations view and drawer
 The list calls `GET /investigations?status=&target_type=&limit=50&offset=`. The drawer can be resized by pointer or
 keyboard; review state and notes post `POST /investigations/:id {…, expected_revision}`. Tabs: Overview, Evidence,
-Research, Static, Rules, plus Behavior, Timeline and History, which are disabled with "Available after advanced
-analysis integration."
+Research, Static & deep, Behavior, Timeline, Graph, Rules, History, Replay & export (pass 2 tabs below).
 
 **Overview**
 - Rule severity card: deterministic flags; excluded flags are struck through.
@@ -145,7 +147,8 @@ comparison loads from the `ai.compare` analysis.
 - **AI providers:**
   - Table with locality, endpoint host (full endpoint on hover), price (or "unknown"), key state and provider `limitations`.
   - Add/edit dialog sends `POST /providers {id?, name, endpoint?, default_model, timeout_s?, max_output_tokens?, pricing:{input_per_mtok, output_per_mtok, currency:"USD"}, enabled, json_mode, api_key? | clear_api_key?}`. There is no `kind` or `locality`. Client checks match the server ranges. `notes` from the answer are shown, e.g. a key removed after an origin change.
-  - Delete; Test (`ai.test` result: ok, reason, latency, models listed); Find models (`ai.models` result).
+  - Delete; Test (`ai.test` result: ok, reason, latency, models listed).
+  - Models (QA-24): "Models" shows the stored list from `GET /providers/:id/models` → `{provider_id, items:[str], discovered_at|null, stale}` (no network; 50 per page, filter above 50, default model marked, "Never discovered" / "Stale (over 24 h old)"). "Discover models" is the only action that contacts the provider: `POST /providers/:id/models {}` → 202 `ai.models` job; when it finishes the stored list is re-read and the job result (models found, invalid IDs skipped, default model not listed) is shown.
 - **AI usage:** `GET /usage?since=` totals and rows. Cost is "unknown" or "+ unknown" when not complete.
 - **Intelligence providers:** sends-to host, state (available, configured), key requirement, cache TTL, `reason`. Configure with `POST /intelligence/providers/:id/config {enabled, api_key? | clear_api_key?}`; the key is 8–512 printable characters, checked client-side.
 - **Static tools:**
@@ -157,13 +160,54 @@ comparison loads from the `ai.compare` analysis.
 ### Audit log
 `GET /audit?category=&action=&limit=50&offset=`.
 
-## 3. Endpoint → function map (status after pass 1b)
+### Deep analysis (pass 2, deep.md) — in the drawer's "Static & deep" tab, below the static results
+- Ghidra status from `GET /deep/tools`; Decompile posts `POST /analysis/decompile {artifact_id, investigation_id}` (disabled while the artifact is not `valid`, Ghidra is not `available`, or `/features` reports `deep.decompile` disabled, with the server's reason). The job is followed; each run status (`completed|partial|cancelled|blocked|failed`) is explained.
+- Functions: `GET /artifacts/:id/functions?q&capability&limit=50&offset` (404 = no decompilation yet). The decompilation record comes from `GET /decompilations/:id` (tool, run, truncation, program, limitations).
+- Function viewer: `GET /artifacts/:id/functions/:fid`. Signature, xrefs, capabilities, imports, calls/called-by (clickable when known), strings and limitations; pseudocode is escaped monospace `<pre>` text labelled "Untrusted decompiler output…". The UI never sends pseudocode anywhere and offers no copy button for it.
+- Share dialog: `POST /deep/functions/share {investigation_id, artifact_id, function_ids, include_pseudocode?}`. Metadata only by default; pseudocode only for functions explicitly ticked (≤ 10, subset of the selection). The dialog shows the exact request body and, per ticked function, exactly the pseudocode the server stores (cut at 16,000 characters). No `approval_id` is ever sent; "Sending decompiled code to an AI provider" is shown as unavailable with `/features` `deep.code_transfer`'s reason.
+- References: `GET /references`; register `POST /references/register {path, vendor, product, version, arch, channel, source_note?}` (arch/channel from the server enums). "Official-source retrieval is unavailable" shows `/features` `deep.reference_fetch`'s reason.
+- Compare: `POST /analysis/compare {artifact_id, reference_id, investigation_id}` → job → `GET /comparisons?artifact_id=`. The comparison view shows comparability with every reason, then the text "Similarity is not a probability of maliciousness…", function metrics with an explicit denominator ("4 of 6 distinct functions (66.7%)" plus the server's `denominator_definition`), changed functions, hashes/sections/imports/exports/strings/capabilities/signature/metadata differences, security-relevant changes with their evidence, and limitations. No score or verdict.
+
+### Settings → Deep analysis (Ghidra)
+`GET /deep/tools`; set/change `POST /deep/tools/ghidra/config {path}` (client warns on characters outside `[A-Za-z0-9 _.\-\\]`; server codes shown), remove `{path: null}`, Re-check `POST /deep/tools/ghidra/test` (job; re-hashes, never executes). Status, version/release, pin digest, launcher path, reason and limitations.
+
+### Sandbox lab (pass 2, sandbox.md)
+- Status `GET /sandbox/status`: when `execution.available` is false (always, this release) an "unavailable" notice with the server's reason; containment shown as "not verified" unless the server says otherwise; network policy; simulated/public internet with reasons; duration limits; open release blockers.
+- Backends `GET /sandbox/backends`: detection status ("detected, containment not verified"), isolation model (shared kernel is "not VM-equivalent"), execution blocker, telemetry coverage grid, every check and limitations.
+- Preflight `POST /sandbox/preflight {backend_id, artifact_id}`: checks table (critical), result, blockers, expiry. Create session `POST /sandbox/sessions {preflight_id, duration_s, network:"off", timeout_behavior:"stop_session", investigation_id?}` is offered only for a `ready` preflight.
+- Sessions `GET /sandbox/sessions?state&limit=25&offset` and `GET /sandbox/sessions/:id`: state, reason, blockers, limitations, transitions.
+  - **Start is always disabled while `execution.available` is false** and shows the server's reason (`sandboxStartGate`). Only if the server ever reports execution available, the session is `awaiting_approval`, its `execution_enabled` is true and nothing is unreconciled, Start opens a confirmation that issues `sandbox.start {session_id} {duration_s, timeout_behavior}` and then `POST /sandbox/sessions/:id/start {approval_id}`.
+  - Stop session: confirmation ("affects only this session's dedicated sandbox instance") → `POST /sandbox/sessions/:id/stop {}`.
+  - Reconcile (interrupted sessions): `POST /sandbox/sessions/:id/reconcile {}`.
+  - Clean up (separate action): approval dialog with "keep recorded events" → `POST /approvals {action:"sandbox.cleanup", target:{session_id}, params:{preserve_events}}` → `POST /sandbox/sessions/:id/cleanup {approval_id, preserve_events}`.
+  - Report `GET /sandbox/sessions/:id/report`: final/provisional, executed, "Quiet ≠ clean…", interpretation, observation warning, per-category counts with coverage, highlights, coverage gaps, risk (never low/clean), escalation, limitations.
+  - Events `GET /sandbox/sessions/:id/events?after&limit=50` with the `next_after` cursor (Previous/Next), coverage, gaps; fields are text.
+
+### Behavior, Timeline, Graph, History, Replay & export tabs (pass 2, history.md + sandbox.md)
+- **Behavior:** `sandbox.report` evidence of the investigation (validated as a report) plus sessions from `GET /sandbox/sessions?limit=200` whose `investigation_id` or `artifact_id` match the investigation (target or evidence artifact ids); each opens the session detail above. Empty state explains that execution is disabled and points to Sandbox lab.
+- **Timeline:** `GET /investigations/:id/timeline?window_s&limit=50&offset`. Always shows "Correlation, not causation…". Time with `at_quality`, kind, summary (text), source, relation worded as "same identity" / "correlated by time (Δ s)" / "correlated (basis)", PID reuse highlighted as a different process (never merged), model/external claims tagged, recording gaps listed, evidence links to the Evidence tab.
+- **Graph:** `GET /investigations/:id/graph?depth&limit` rendered as an accessible adjacency list (no SVG, no dependency): node type/label/props and each outgoing/incoming edge with type, certainty, provenance and time; truncation notice.
+- **History:** `GET /investigations/:id/history`: identity, first/last seen, ended, file, versions, hash changes, PID reuse, rule events, replays, watchlist hits, limitations. FP review entry `POST /fp-reviews {investigation_id, decision, rule_id?, note?, evidence_refs?, supersedes?}` (refs must be evidence of this investigation; "never changes rules or severity").
+- **Replay & export:**
+  - Rules replay `POST /investigations/:id/replay {mode:"rules"}` → job → `GET /replays/:id` (per-evidence original vs replayed flags, counts, versions).
+  - AI replay reuses the Explain estimate/approval flow (`POST /analysis/estimate {operation:"explain"}`; cloud: the estimate's `approval_request` verbatim) and posts `{mode:"ai", provider_id, model, ai_mode, budget, approval_id?}` taken from the approved params (`aiReplayBody`).
+  - Export `POST /investigations/:id/export {format}` (md/json/html, redacted). Raw only via the explicit checkbox: the export is first posted with `include_raw:true` and no approval (403 → `details.approval_request`), the dialog shows that request verbatim, then `POST /approvals` with it and the export with `approval_id`. The result shows size/sha256/redaction; Download saves it through a `Blob` (`application/octet-stream`) and a detached `<a download>` with a sanitized filename. Exported HTML is never rendered; only a 4,000-character escaped text preview is shown.
+
+### Baselines & watchlists (pass 2, history.md)
+- Baselines `GET /baselines?status&limit=25&offset`; create draft `POST /baselines {name, scope, window_days, notes?}`; items `GET /baselines/:id/items`; approve: `POST /baselines/:id/approve {}` (403 → `approval_request`) → dialog shows it verbatim → `POST /approvals` → `POST /baselines/:id/approve {approval_id}`; compare `POST /baselines/:id/compare {window_days, investigation_id?}` → added/removed ("not observed in the window")/changed/not re-checked/stale exclusions (stale, unverifiable, not observed), sources, limitations.
+- Watchlists `GET /watchlists?include_deleted&limit&offset`; add `POST /watchlists {name, kind, value, note?}` (shows `retroactive_hits`); delete (confirmation) `POST /watchlists/:id/delete {}`; hits `GET /watchlists/hits?watchlist_id&limit&offset`.
+
+### Health & storage (pass 2, history.md)
+- `GET /detectors/health`: hook state, per detector status, coverage, last data, gaps, recent runs, recorder counters.
+- `GET /storage`: database/disk sizes, tables, retention and eligible rows. Clean up: default cutoff uses the response's `cleanup.approval_request` verbatim; a chosen date posts `POST /storage/cleanup {before}` without approval (403 → `approval_request`). Confirm → `POST /approvals` → `POST /storage/cleanup {approval_id, before}` (the approved cutoff).
+
+## 3. Endpoint → function map (status after pass 2)
 
 | Function (`lib/v1/api.ts`, `approvals.ts`) | Call | Validator | Status |
 |---|---|---|---|
 | `getFeatures`, `getSettings`, `setSetting` | `/features`, `/settings` | `features`, `settings`, `settingSet` | real, captured |
 | investigations, evidence, jobs, audit, artifacts | foundation routes | see types | real, captured |
-| `listProviders`, `saveProvider`, `deleteProvider`, `testProvider`, `discoverModels` | `/providers…` | `items(aiProvider)`, `aiProvider`, `{id, deleted}`, `accepted` | real, captured |
+| `listProviders`, `saveProvider`, `deleteProvider`, `testProvider`, `discoverModels` (POST), `getProviderModels` (GET) | `/providers…` | `items(aiProvider)`, `aiProvider`, `{id, deleted}`, `accepted`, `providerModels` | real, captured; `/models` per QA-24 (lead decision, AI owner fix round 1), not captured |
 | `estimateAnalysis` | `POST /analysis/estimate` | `{estimate}` (incl. compare `targets`) | real, captured (local, cloud, chat, compare) |
 | `explain`, `postChat`, `listChat`, `compareModels` | explain/chat/compare | `accepted`, `chatAccepted`, `paged(chatMessage)` | real, captured |
 | `getAnalysis`, `listAnalyses`, `getUsage` | `/analysis/:id`, `/analysis`, `/usage` | `analysis`, `paged(analysis)`, `usage` | real, captured |
@@ -174,6 +218,17 @@ comparison loads from the `ai.compare` analysis.
 | `listProposals`, `submitProposal`, `previewProposal`, `rejectProposal`, `listRuleExceptions` | rules routes | `paged(proposalRecord)`, `proposalRecord`, `{preview}`, `paged(ruleException)` | real, captured |
 | `acceptProposal`, `rollbackException` (approvals.ts) | accept / rollback | `{proposal, exception}`, `{exception}` | real, captured |
 | `issueApproval` | `POST /approvals` | `{approval}` | real, captured for all four actions |
+| `listDeepTools`, `configureDeepTool`, `testDeepTool` | `/deep/tools…` | `items(deepTool)`, `deepTool`, `accepted` | real, captured (unconfigured, configured, 422 path) |
+| `startDecompile`, `getDecompilation`, `listFunctions`, `getFunction`, `shareFunctions` | deep routes | `accepted`, `decompilation`, `functionsPage`, `functionDetail`, `shareResult` | real, captured (fake Ghidra; share metadata/pseudocode, 422 `not_selected`, 503 with approval) |
+| `registerReference`, `listReferences`, `startCompare`, `listComparisons`, `getComparison` | references/comparisons | `reference`, `items(reference)`, `accepted`, `items(comparison)`, `comparison` | real, captured (incl. 409 `static_analysis_required`) |
+| `getSandboxStatus`, `listSandboxBackends`, `createPreflight`, `createSandboxSession`, `listSandboxSessions`, `getSandboxSession`, `stopSandboxSession`, `reconcileSandboxSession`, `listSandboxEvents`, `getSandboxReport` | sandbox routes | `sandboxStatus`, `items(sandboxBackend)`, `preflightEnvelope`, `sandboxSession`, `paged(sandboxSession)`, `sandboxEventsPage`, `sandboxReportEnvelope` | real, captured (production backends with a fake probe; MockBackend lifecycle) |
+| `cleanupSandboxSession`, `startSandboxSession` (approvals.ts) | cleanup / start | `sandboxSession` | cleanup real, captured; start captured as 503 (never enabled in the UI this release) |
+| `getTimeline`, `getHistory`, `getGraph` | investigation history routes | `timeline`, `history`, `graph` | real, captured (process and artifact investigations) |
+| `listBaselines`, `createBaseline`, `listBaselineItems`, `compareBaseline`, `approveBaseline` | `/baselines…` | `paged(baseline)`, `baseline`, `paged(baselineItem)`, `baselineComparison` | real, captured (incl. 403 `approval_request`) |
+| `replayRules`, `replayAi`, `getReplay` | replay | `replayAccepted`, `replay` (+ `replayRulesComparison`, `replayRulesResult`, `replayAiComparison`) | real, captured |
+| `exportInvestigation`, `exportRaw` | export | `exportResult` | real, captured (md, json, html, raw + 403) |
+| `listWatchlists`, `createWatchlist`, `deleteWatchlist`, `listWatchHits`, `listFpReviews`, `createFpReview` | watchlists, fp-reviews | `paged(watchlist)`, `watchlist`, `watchHitsPage`, `paged(fpReview)`, `fpReview` | real, captured |
+| `getDetectorHealth`, `getStorage`, `storageCleanup` | health, storage | `detectorHealth`, `storage`, `cleanupResult` | real, captured (incl. 403) |
 
 Example: a response with `"rule_severity": {"level": "high", …}` is shown as
 `Unexpected response — $.rule_severity.level: expected integer, got string` with the request id.
@@ -200,10 +255,12 @@ Example: a response with `"rule_severity": {"level": "high", …}` is shown as
 
 ## 5. Verification against the real backends
 - A throwaway script (since deleted) drove `AppEnv(packages=DEFAULT_PACKAGES)`: static, intel, AI, rules. It used a fake OpenAI-compatible provider transport, a fake intel transport, a fake credential protector, a fake signature runner and a synthetic PE from `tests/staticanalysis/pegen.py`. It made 68 requests across every route above, including the error paths: AI 403 `approval_required`, intel 403 with preview, rules 403/409/422, static 404/422/503.
+- Pass 2 used a second throwaway script (also deleted) with the same `AppEnv`, plus the backend test fakes: `tests.deep.helpers.FakeGhidra` with the artifact/reference PEs, the production sandbox backends over `tests.sandbox.test_production_gate.installed_probe()` (and the test-only MockBackend for the lifecycle), `tests.history.test_replay.RealRulesBridge` with live snapshots, and the fake AI transport. 96 responses (12 errors) across every deep, sandbox and history route, saved as `__fixtures__/captured/contract2.ts`.
 - The responses were scrubbed of host-specific paths and names and saved as `ui/src/features/__fixtures__/captured/contract.ts`. `features/contract.test.ts` checks:
   - every success response against the matching client validator
   - every error answer parses into the typed envelope with an actionable reason
   - the doc examples (`__fixtures__/captured/docs-examples.ts`) also pass
+- `features/pass2.test.tsx` does the same for `contract2.ts` (every success capture must have a validator), and checks: the sandbox Start gate, export download through a Blob with no HTML insertion, escaped pseudocode, the share request rules, comparison/report/timeline/graph/history rendering, and that history/sandbox approval drafts and bodies are exactly the server's `approval_request` (or the documented binder input).
 - `approvals.test.ts` checks that the captured `approval_request` objects are what the UI posts.
 - `present.test.ts` checks that `aiContextDigest` reproduces the captured analysis's `evidence_digest`.
 
@@ -211,17 +268,24 @@ Example: a response with `"rule_severity": {"level": "high", …}` is shown as
 - Token only in `X-Token`; URLs carrying credentials are refused ✓.
 - No raw HTML. Untrusted values (sample strings, provider text, model output, previews) are React text ✓.
 - Only https provider pages without credentials or IP hosts become links (`noreferrer noopener`) ✓. Indicators, strings, previews and intel request URLs are text ✓.
-- Approvals are requested only from a confirm handler ✓. For AI and intel, the server-prepared approval input is used verbatim ✓. A cloud run without an `approval_request` cannot be sent ✓. Rule accept requires a preview, a confirmation and a `rules.accept` approval ✓.
+- Approvals are requested only from a confirm handler ✓. For AI, intel and history, the server-prepared approval input is used verbatim ✓. A cloud run without an `approval_request` cannot be sent ✓. Rule accept requires a preview, a confirmation and a `rules.accept` approval ✓. Sandbox cleanup/start drafts are the documented binder inputs ✓.
+- Sandbox Start stays disabled while the server reports execution unavailable, whatever the session or backend says ✓. No screen claims containment ✓.
+- Pseudocode, sandbox events, timeline summaries and export previews are escaped text ✓; pseudocode is never sent by the UI and share requests never carry `approval_id` ✓.
+- Exports are saved via a `Blob` (`application/octet-stream`) and `<a download>`; exported HTML is never rendered ✓.
 - API keys live only in dialog state, are sent once and cleared, and are never stored in the browser.
 - Fixtures live only under `**/__fixtures__/` and are absent from the production bundle (grep of `dist/` = 0).
 
 ## 7. Dev fixture mode
 Run the `vite` dev server with `?fixtures` in the URL. The `import.meta.env.DEV` guard removes this mode from
-production builds. AI, intel, rules and static endpoints are answered with the captured synthetic shapes and a banner
-says so. Foundation calls are forwarded through the Vite proxy; they need a real token and `SENTINEL_DEV_ORIGIN`.
+production builds. AI, intel, rules and static endpoints are answered with the captured synthetic shapes, as are the
+read-only deep, sandbox and history GET routes (from `contract2.ts`); a banner says so. Foundation calls and every
+pass-2 write are forwarded through the Vite proxy; they need a real token and `SENTINEL_DEV_ORIGIN`.
 
 ## 8. Limitations
-- Behavior, Timeline and History tabs, the deep function viewer, reference comparison and the sandbox lab are pass 2.
 - Evidence beyond 1000 rows per investigation is not loaded (shown as "loaded the first N of M"). The AI freshness tag is then "unknown".
 - Chat lists up to 200 messages; the analyses list reads the newest 50.
 - Static tool runs were only captured for unconfigured tools: no real capa, FLOSS, DIE or YARA exists here. Per-tool `findings` are rendered as escaped JSON, not as typed tables.
+- Behavior checks only the newest 200 sandbox sessions (the sessions route has no investigation/artifact filter); it says so when more exist.
+- The graph is an adjacency list, not a drawing. Decompilation `program` details, replay `versions`, detector recorder counters and comparison `inputs`/`resources` are shown as escaped JSON.
+- Sandbox Start/approval UI exists for a future release but is unreachable now; it was never exercised against an executing backend. Cleanup was captured only on a blocked production session (a no-op for production backends).
+- No live browser check: rendering was verified with static markup and captured responses only.

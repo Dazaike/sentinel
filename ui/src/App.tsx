@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Header, Nav } from "@/components/Chrome"
 import { useDialogs } from "@/components/confirm"
 import { ExclusionsProvider } from "@/components/exclusions"
@@ -12,10 +12,16 @@ import { NetworkView } from "@/views/Network"
 import { needsReview, OverviewView } from "@/views/Overview"
 import { ProcessesView } from "@/views/Processes"
 import { ScansView, type FocusLine } from "@/views/Scans"
-import { AuditView } from "@/features/audit/AuditView"
 import { ExplainProvider } from "@/features/investigations/explain"
-import { InvestigationsView } from "@/features/investigations/InvestigationsView"
-import { SettingsView } from "@/features/settings/SettingsView"
+
+// Investigation and advanced screens are loaded on first use so the monitoring views stay a small main chunk.
+const InvestigationsView = lazy(() => import("@/features/investigations/InvestigationsView").then((m) => ({ default: m.InvestigationsView })))
+const SettingsView = lazy(() => import("@/features/settings/SettingsView").then((m) => ({ default: m.SettingsView })))
+const AuditView = lazy(() => import("@/features/audit/AuditView").then((m) => ({ default: m.AuditView })))
+const SandboxView = lazy(() => import("@/features/sandbox/SandboxView"))
+const BaselinesView = lazy(() => import("@/features/history/BaselinesView"))
+const HealthView = lazy(() => import("@/features/history/HealthView"))
+const WIDE: Partial<Record<View, true>> = { investigations: true, settings: true, audit: true, sandbox: true, baselines: true, health: true }
 
 // Dev-only, opt-in (`?fixtures` on the Vite dev server): answers not-yet-merged feature endpoints with
 // synthetic data. `import.meta.env.DEV` is statically false in production builds, so this branch and the
@@ -208,6 +214,9 @@ export default function App() {
   else if (view === "investigations") body = <InvestigationsView selected={invSel} onSelect={setInvSel} />
   else if (view === "settings") body = <SettingsView />
   else if (view === "audit") body = <AuditView />
+  else if (view === "sandbox") body = <SandboxView />
+  else if (view === "baselines") body = <BaselinesView />
+  else if (view === "health") body = <HealthView />
   else if (!live) body = <p className="px-6 py-5 text-muted-foreground">{connected ? "Collecting first snapshot…" : "Sentinel server is not reachable."}</p>
   else if (view === "overview")
     body = <OverviewView live={live} modules={modules} items={needsReview(live, modules, select, openModule)} go={go} elevate={elevate} />
@@ -255,8 +264,8 @@ export default function App() {
       />
     )
 
-  // Investigation, audit and settings screens use the full width; the live Inspector belongs to the monitoring views.
-  const wide = view === "investigations" || view === "settings" || view === "audit"
+  // Investigation, audit, settings and advanced screens use the full width; the live Inspector belongs to the monitoring views.
+  const wide = WIDE[view] === true
 
   return (
     <ExclusionsProvider onChanged={refresh}>
@@ -269,7 +278,7 @@ export default function App() {
         <div className={FIXTURES ? "grid h-full grid-rows-[auto_48px_minmax(0,1fr)]" : "grid h-full grid-rows-[48px_minmax(0,1fr)]"}>
           {FIXTURES && (
             <div role="status" className="bg-med/15 px-4 py-1 text-xs text-med">
-              Dev fixture mode: AI, intelligence, static analysis and rule data is synthetic test data, not from this PC.
+              Dev fixture mode: AI, intelligence, static, rule, deep analysis, sandbox and history data is synthetic test data, not from this PC.
             </div>
           )}
           <Header live={live} connected={connected} stopped={stopped} running={modules.some((m) => m.status === "running")} elevate={elevate} runAll={runAll} shutdown={shutdown} />
@@ -281,7 +290,9 @@ export default function App() {
             }
           >
             <Nav view={view} go={go} live={live} modules={modules} exclusions={exclusions.length} />
-            <main className="min-h-0 min-w-0">{body}</main>
+            <main className="min-h-0 min-w-0">
+              <Suspense fallback={<p className="px-6 py-5 text-muted-foreground">Loading…</p>}>{body}</Suspense>
+            </main>
             {!wide && (
               <aside aria-label="Inspector" className="min-h-0 min-w-0 overflow-auto border-l bg-panel p-4">
                 <Inspector

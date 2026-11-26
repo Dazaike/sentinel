@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { lazy, Suspense, useState, type ReactNode } from "react"
 import { File01Icon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,6 +14,7 @@ import { getArtifact, getStatic, listCapabilities, listImports, listStrings, reg
 import { CAPABILITY_CATEGORIES, STRING_ENCODINGS, STRING_KINDS, type Artifact, type Evidence, type Job, type StaticResult, type StaticStatus } from "@/lib/v1/types"
 
 const PAGE = 100
+const DeepPanel = lazy(() => import("@/features/deep/DeepPanel"))
 
 const STATUS_TEXT: Record<StaticStatus, { tone?: "ok" | "med" | "high"; text: string }> = {
   completed: { tone: "ok", text: "Analysis completed." },
@@ -500,6 +501,12 @@ function ArtifactResults({ artifact, investigationId, onChanged }: { artifact: A
           </TabsContent>
         </Tabs>
       )}
+      <section aria-label="Deep analysis" className="border-t pt-2">
+        <h3 className="text-sm font-medium">Deep analysis</h3>
+        <Suspense fallback={<Loading label="Loading deep analysis…" />}>
+          <DeepPanel artifact={artifact} investigationId={investigationId} onChanged={onChanged} />
+        </Suspense>
+      </section>
     </div>
   )
 }

@@ -8,12 +8,11 @@ export function TabsList({ className, ...props }: ComponentProps<typeof TabsPrim
   return <TabsPrimitive.List className={cn("flex flex-wrap items-center gap-0.5 border-b px-3", className)} {...props} />
 }
 
-export function TabsTrigger({ className, unavailable, ...props }: ComponentProps<typeof TabsPrimitive.Trigger> & { unavailable?: boolean }) {
+export function TabsTrigger({ className, ...props }: ComponentProps<typeof TabsPrimitive.Trigger>) {
   return (
     <TabsPrimitive.Trigger
       className={cn(
         "-mb-px border-b-2 border-transparent px-2.5 py-2 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=active]:border-ring data-[state=active]:text-foreground",
-        unavailable && "opacity-60",
         className,
       )}
       {...props}

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { RefreshIcon } from "@hugeicons/core-free-icons"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table"
@@ -11,7 +11,8 @@ import { fmtTime } from "@/lib/format"
 import { listInvestigations } from "@/lib/v1/api"
 import { INVESTIGATION_STATUSES, TARGET_TYPES } from "@/lib/v1/types"
 import { STATUS_LABEL } from "./evidence"
-import { InvestigationDrawer } from "./InvestigationDrawer"
+
+const InvestigationDrawer = lazy(() => import("./InvestigationDrawer").then((m) => ({ default: m.InvestigationDrawer })))
 
 const PAGE = 50
 
@@ -135,7 +136,9 @@ export function InvestigationsView({ selected, onSelect }: { selected: string | 
       </div>
       {selected && (
         <ResizablePanel width={width} onWidth={setWidth} label="Investigation">
-          <InvestigationDrawer key={selected} id={selected} onClose={() => onSelect(null)} onChanged={list.reload} />
+          <Suspense fallback={<Loading label="Loading investigation…" />}>
+            <InvestigationDrawer key={selected} id={selected} onClose={() => onSelect(null)} onChanged={list.reload} />
+          </Suspense>
         </ResizablePanel>
       )}
     </div>

@@ -5,12 +5,15 @@ import {
   CpuIcon,
   DashboardSquare01Icon,
   GlobalIcon,
+  HeartCheckIcon,
   InvestigationIcon,
   PowerIcon,
   Radar01Icon,
   Settings02Icon,
+  TestTube01Icon,
   UserShield01Icon,
   ViewOffSlashIcon,
+  WorkHistoryIcon,
 } from "@hugeicons/core-free-icons"
 import type { IconSvgElement } from "@hugeicons/react"
 import { Button } from "@/components/ui/button"
@@ -138,6 +141,9 @@ const NAV: { v: View; label: string; icon: IconSvgElement }[] = [
   { v: "scans", label: "Scans", icon: Radar01Icon },
   { v: "exclusions", label: "Exclusions", icon: ViewOffSlashIcon },
   { v: "investigations", label: "Investigations", icon: InvestigationIcon },
+  { v: "sandbox", label: "Sandbox lab", icon: TestTube01Icon },
+  { v: "baselines", label: "Baselines & watchlists", icon: WorkHistoryIcon },
+  { v: "health", label: "Health & storage", icon: HeartCheckIcon },
   { v: "audit", label: "Audit log", icon: AuditIcon },
   { v: "settings", label: "Settings", icon: Settings02Icon },
 ]

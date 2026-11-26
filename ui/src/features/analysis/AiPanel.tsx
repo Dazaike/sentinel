@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState, type ReactNode } from "react"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { ToggleLabel } from "@/components/common"
-import { compareModels, estimateAnalysis, explain, listChat, postChat, type Budget, type CompareTarget, type Mode } from "@/lib/v1/api"
-import { chatBody, compareBody, explainBody } from "@/lib/v1/approvals"
+import { compareModels, estimateAnalysis, explain, listChat, postChat, replayAi, type Budget, type CompareTarget, type Mode } from "@/lib/v1/api"
+import { aiReplayBody, chatBody, compareBody, explainBody } from "@/lib/v1/approvals"
 import { formatCost, formatTokens } from "@/lib/v1/present"
 import { compareSummary, type AiProvider, type Analysis, type Estimate } from "@/lib/v1/types"
 import { InvalidResponseError, parse } from "@/lib/v1/validate"
@@ -102,6 +102,38 @@ function ExplainTab({ investigationId, usable, onAnalysis }: { investigationId: 
           explain(explainBody({ investigation_id: investigationId, provider_id: p.id, model: pick.model, mode: pick.mode, budget: budgetBody(budget) }, e, approval))
         }
         onDone={(_, analyses) => analyses.forEach((a) => onAnalysis(a.id))}
+      />
+    </div>
+  )
+}
+
+/**
+ * AI replay of an investigation (docs/api/history.md "Replay"): the same estimate → (cloud: exact preview + approval)
+ * flow as Explain, but submitted to `POST /investigations/:id/replay {mode:"ai", …}` with the approved parameters.
+ */
+function AiReplayFlow({ investigationId, usable, onReplay }: { investigationId: string; usable: AiProvider[]; onReplay: (replayId: string, done: boolean) => void }) {
+  const pick = useSinglePick(usable)
+  const last = useRef<string | null>(null)
+  if (!pick.provider) return <Muted>No enabled provider matches the current filter.</Muted>
+  const p = pick.provider
+  return (
+    <div className="grid gap-3">
+      {pick.fields(false)}
+      <RunFlow
+        formKey={`replay|${p.id}|${pick.model}|${pick.mode}`}
+        canEstimate={pick.valid}
+        title="AI replay"
+        destination={destinationOf(p)}
+        estimate={async (budget) =>
+          (await estimateAnalysis({ investigation_id: investigationId, operation: "explain", provider_id: p.id, model: pick.model, mode: pick.mode, budget: budgetBody(budget) })).estimate
+        }
+        submit={async (e, approval, budget) => {
+          const r = await replayAi(investigationId, aiReplayBody({ investigation_id: investigationId, provider_id: p.id, model: pick.model, mode: pick.mode, budget: budgetBody(budget) }, e, approval))
+          last.current = r.replay.id
+          onReplay(r.replay.id, false)
+          return r
+        }}
+        onDone={() => last.current && onReplay(last.current, true)}
       />
     </div>
   )
@@ -260,31 +292,14 @@ function CompareTab({ investigationId, usable, analyses, onAnalysis }: { investi
   )
 }
 
-/** AI second opinion entry points: explain, evidence-scoped chat, compare models. */
-export function AiPanel({
-  investigationId,
-  analyses,
-  onAnalysis,
-  onEvidence,
-  known,
-}: {
-  investigationId: string
-  analyses: Analysis[]
-  onAnalysis: (id: string) => void
-  onEvidence: (id: string) => void
-  known: Set<string>
-}) {
+/** Loads AI providers and offers the local-only filter; explains why nothing can run when no provider is usable. */
+function ProviderGate({ title, children }: { title: string; children: (usable: AiProvider[]) => ReactNode }) {
   const providers: Query<{ items: AiProvider[] }> = useV1Query("providers", (signal) => listProviders({ signal }))
   const [localOnly, setLocalOnly] = useState(true)
   if (providers.loading && !providers.data) return <Loading label="Loading AI providers…" />
   if (providers.error) {
     if (providers.error.status === 404 || providers.error.code === "feature_unavailable")
-      return (
-        <Unavailable
-          title="AI explanations are not available"
-          reason={providers.error.code === "feature_unavailable" ? providers.error.message : "The AI package is not installed in this Sentinel build."}
-        />
-      )
+      return <Unavailable title={title} reason={providers.error.code === "feature_unavailable" ? providers.error.message : "The AI package is not installed in this Sentinel build."} />
     return <ErrorNotice error={providers.error} onRetry={providers.reload} />
   }
   const enabled = (providers.data?.items ?? []).filter((p) => p.enabled)
@@ -302,22 +317,50 @@ export function AiPanel({
         Local models only
       </ToggleLabel>
       {!usable.length && <Muted>No enabled local provider. Turn off “Local models only” to choose a cloud provider, or add a local endpoint in Settings.</Muted>}
-      <Tabs defaultValue="explain" className="flex flex-col rounded-lg border">
-        <TabsList aria-label="AI operations">
-          <TabsTrigger value="explain">Explain</TabsTrigger>
-          <TabsTrigger value="chat">Ask about the evidence</TabsTrigger>
-          <TabsTrigger value="compare">Compare models</TabsTrigger>
-        </TabsList>
-        <TabsContent value="explain" forceMount>
-          <ExplainTab investigationId={investigationId} usable={usable} onAnalysis={onAnalysis} />
-        </TabsContent>
-        <TabsContent value="chat" forceMount>
-          <ChatTab investigationId={investigationId} usable={usable} onEvidence={onEvidence} known={known} />
-        </TabsContent>
-        <TabsContent value="compare" forceMount>
-          <CompareTab investigationId={investigationId} usable={usable} analyses={analyses} onAnalysis={onAnalysis} />
-        </TabsContent>
-      </Tabs>
+      {children(usable)}
     </div>
   )
+}
+
+/** AI second opinion entry points: explain, evidence-scoped chat, compare models. */
+export function AiPanel({
+  investigationId,
+  analyses,
+  onAnalysis,
+  onEvidence,
+  known,
+}: {
+  investigationId: string
+  analyses: Analysis[]
+  onAnalysis: (id: string) => void
+  onEvidence: (id: string) => void
+  known: Set<string>
+}) {
+  return (
+    <ProviderGate title="AI explanations are not available">
+      {(usable) => (
+        <Tabs defaultValue="explain" className="flex flex-col rounded-lg border">
+          <TabsList aria-label="AI operations">
+            <TabsTrigger value="explain">Explain</TabsTrigger>
+            <TabsTrigger value="chat">Ask about the evidence</TabsTrigger>
+            <TabsTrigger value="compare">Compare models</TabsTrigger>
+          </TabsList>
+          <TabsContent value="explain" forceMount>
+            <ExplainTab investigationId={investigationId} usable={usable} onAnalysis={onAnalysis} />
+          </TabsContent>
+          <TabsContent value="chat" forceMount>
+            <ChatTab investigationId={investigationId} usable={usable} onEvidence={onEvidence} known={known} />
+          </TabsContent>
+          <TabsContent value="compare" forceMount>
+            <CompareTab investigationId={investigationId} usable={usable} analyses={analyses} onAnalysis={onAnalysis} />
+          </TabsContent>
+        </Tabs>
+      )}
+    </ProviderGate>
+  )
+}
+
+/** AI replay entry point (reuses the provider gate and the estimate/approval flow). */
+export function AiReplayPanel({ investigationId, onReplay }: { investigationId: string; onReplay: (replayId: string, done: boolean) => void }) {
+  return <ProviderGate title="AI replay is not available">{(usable) => <AiReplayFlow investigationId={investigationId} usable={usable} onReplay={onReplay} />}</ProviderGate>
 }

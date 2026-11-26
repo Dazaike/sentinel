@@ -1,11 +1,12 @@
 // DEV-ONLY fixture transport. Loaded exclusively through the `import.meta.env.DEV && ?fixtures` guard in App.tsx,
-// so production builds never contain it. It answers AI, intel, rules and static endpoints with synthetic data
-// whose shapes were captured from the real backends (see ../../__fixtures__/captured/contract.ts) and forwards
-// everything else (the real foundation: investigations, evidence, jobs, settings, audit, approvals for other
-// actions) to the server.
+// so production builds never contain it. It answers AI, intel, rules and static endpoints, plus the read-only deep,
+// sandbox and history endpoints, with synthetic data whose shapes were captured from the real backends (see
+// ../../__fixtures__/captured/contract.ts and contract2.ts) and forwards everything else (the real foundation:
+// investigations, evidence, jobs, settings, audit, approvals for other actions, and every pass-2 write) to the server.
 import { readToken, setV1Client, V1Client, type FetchLike } from "@/lib/v1/client"
 import type { Job } from "@/lib/v1/types"
 import { contract } from "@/features/__fixtures__/captured/contract"
+import { contract2 } from "@/features/__fixtures__/captured/contract2"
 import { fxAnalyses, fxCompareJob, fxEstimateCloud, fxEstimateCompare, fxEstimateLocal, fxProviders } from "@/features/analysis/__fixtures__/analysis"
 import { fxIntelApprovalNeeded, fxIntelProviders, fxResearch, fxSources } from "@/features/research/__fixtures__/research"
 import { fxAcceptResult, fxExceptions, fxExpiredProposal, fxPreview, fxProposal, fxRollbackResult, fxUnsupportedProposal } from "@/features/rules/__fixtures__/rules"
@@ -17,6 +18,32 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 const err = (status: number, code: string, message: string, details?: unknown) => json(status, { error: { code, message, request_id: "req_fixture", details } })
 const iso = (ms = Date.now()) => new Date(ms).toISOString()
 const page = <T,>(items: T[]) => ({ items, page: { limit: 200, offset: 0, total: items.length } })
+
+/** Read-only deep/sandbox/history routes answered from the pass-2 capture. */
+const PASS2_GETS: [RegExp, string][] = [
+  [/^\/deep\/tools$/, "deep_tools"],
+  [/^\/artifacts\/[^/]+\/functions$/, "deep_functions"],
+  [/^\/artifacts\/[^/]+\/functions\/[^/]+$/, "deep_function"],
+  [/^\/decompilations\/[^/]+$/, "deep_decompilation"],
+  [/^\/references$/, "deep_references"],
+  [/^\/comparisons$/, "deep_comparisons"],
+  [/^\/sandbox\/status$/, "sbx_status"],
+  [/^\/sandbox\/backends$/, "sbx_backends"],
+  [/^\/sandbox\/sessions$/, "sbx_sessions"],
+  [/^\/sandbox\/sessions\/[^/]+$/, "sbxmock_session_stopped"],
+  [/^\/sandbox\/sessions\/[^/]+\/events$/, "sbxmock_events"],
+  [/^\/sandbox\/sessions\/[^/]+\/report$/, "sbxmock_report"],
+  [/^\/investigations\/[^/]+\/timeline$/, "hist_timeline"],
+  [/^\/investigations\/[^/]+\/history$/, "hist_history_after"],
+  [/^\/investigations\/[^/]+\/graph$/, "hist_graph"],
+  [/^\/baselines$/, "hist_baselines"],
+  [/^\/baselines\/[^/]+\/items$/, "hist_baseline_items"],
+  [/^\/watchlists$/, "hist_watchlists"],
+  [/^\/watchlists\/hits$/, "hist_watch_hits"],
+  [/^\/detectors\/health$/, "hist_health"],
+  [/^\/storage$/, "hist_storage"],
+  [/^\/fp-reviews$/, "hist_fp_list"],
+]
 
 interface FxJob {
   job: Job
@@ -74,7 +101,11 @@ function route(method: string, path: string, query: URLSearchParams, body: Recor
   if (method === "GET" && path === "/providers") return json(200, page(fxProviders))
   if (method === "POST" && path === "/providers") return json(body.id ? 200 : 201, { ...fxProviders[0], name: String(body.name ?? fxProviders[0].name), notes: [] })
   if (m(/^\/providers\/[^/]+\/delete$/)) return json(200, { id: path.split("/")[2], deleted: true })
-  if (m(/^\/providers\/[^/]+\/(test|models)$/))
+  if (method === "GET" && m(/^\/providers\/[^/]+\/models$/))
+    return json(200, { provider_id: path.split("/")[2], items: ["fixture-model-a", "fixture-model-b"], discovered_at: "2026-01-01T00:00:00Z", stale: true })
+  if (method === "POST" && m(/^\/providers\/[^/]+\/models$/))
+    return json(202, { job: fxJob("ai.models", [], null, { provider_id: path.split("/")[2], models: ["fixture-model-a", "fixture-model-b"], skipped_invalid: [], default_model_listed: false }), estimate: null })
+  if (m(/^\/providers\/[^/]+\/test$/))
     return json(202, { job: fxJob("ai.test", [], null, { provider_id: path.split("/")[2], ok: true, reason: null, message: "provider reachable (fixture)", latency_ms: 12, models_listed: 1 }), estimate: null })
   if (method === "POST" && path === "/analysis/estimate") {
     if (body.operation === "compare") return json(200, { estimate: fxEstimateCompare })
@@ -146,6 +177,7 @@ function route(method: string, path: string, query: URLSearchParams, body: Recor
       },
     })
   }
+  if (method === "GET") for (const [re, name] of PASS2_GETS) if (re.test(path)) return json(200, contract2[name].body)
   // ---- fixture jobs (no SSE, so the polling fallback is exercised)
   const jm = m(/^\/jobs\/(job_fx\d+)(\/events|\/cancel)?$/)
   if (jm) {
