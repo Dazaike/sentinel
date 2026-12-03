@@ -143,6 +143,15 @@ export const listAgentRuns = (q: PageQ & { investigation_id?: string }, o: Sig =
   c(client).get("/agent/runs", T.paged(T.agentRun), { ...o, query: q })
 export const getAgentRun = (id: string, o: Sig = {}, client?: V1Client) => c(client).get(`/agent/runs/${encodeURIComponent(id)}`, T.agentRun, o)
 
+// ---------------------------------------------------------------- home network inventory (sentinel/lan)
+export const listLanDevices = (q: PageQ & { online?: boolean }, o: Sig = {}, client?: V1Client) =>
+  c(client).get("/lan/devices", T.paged(T.lanDevice), { ...o, query: q })
+export const startLanScan = (client?: V1Client) => c(client).post("/lan/scans", {}, T.lanScanAccepted)
+export const listLanScans = (q: PageQ, o: Sig = {}, client?: V1Client) => c(client).get("/lan/scans", T.paged(T.lanScan), { ...o, query: q })
+export const updateLanDevice = (id: string, body: { name?: string | null; notes?: string }, client?: V1Client) =>
+  c(client).post(`/lan/devices/${encodeURIComponent(id)}`, body, T.lanDevice)
+export const getLanVendorsPending = (o: Sig = {}, client?: V1Client) => c(client).get("/lan/vendors/pending", T.lanVendorsPending, o)
+
 // ---------------------------------------------------------------- static (Agent 4, docs/api/static.md)
 
 export const startStatic = (req: { artifact_id: string; level: "basic" | "advanced"; investigation_id?: string }, client?: V1Client) =>

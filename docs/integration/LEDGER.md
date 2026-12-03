@@ -44,7 +44,7 @@ Only the lead edits this file. Agents read it; they propose changes in their han
 
 Each package exposes `MIGRATIONS = [(version:int, name:str, sql:str), ...]` in `sentinel/<pkg>/migrations.py`. Runner applies all registered migrations in ascending version order, each in its own transaction, recorded in `schema_migrations`. Foreign keys may reference foundation tables only.
 
-foundation 1–99 · ai 100–199 · intel 200–299 · staticanalysis 300–399 · rules 400–499 · deep 500–599 · sandbox 600–699 · history 700–799 · triage 800–899.
+foundation 1–99 · ai 100–199 · intel 200–299 · staticanalysis 300–399 · rules 400–499 · deep 500–599 · sandbox 600–699 · history 700–799 · triage 800–899 · lan 1100–1199.
 
 ## 4. Composition contract (frozen; Agent 1 implements the mechanism)
 
@@ -83,7 +83,7 @@ Evidence is immutable (no UPDATE of data); corrections create a new row with `su
 
 ## 7. Action policy names (frozen; owners register binders)
 
-`ai.analyze_local` (no approval), `ai.cloud_transfer` (approval: redacted payload digest + provider/model + budget), `ai.binary_transfer` (approval; disabled by default), `intel.lookup` (approval: indicator set digest + providers), `intel.binary_upload` (**disabled**, no binder), `static.tool_run` (no approval; fixed local tools), `rules.accept`, `rules.rollback` (approval: proposal revision + preview id + rule revision), `deep.decompile` (no approval, local), `deep.code_transfer` (approval, exact selected functions digest), `deep.reference_fetch` (approval; official sources only), `sandbox.start`, `sandbox.cleanup` (approval; start disabled unless containment verified), `history.baseline_approve`, `history.storage_cleanup` (approval; added Wave 2), `history.export_raw` (approval).
+`ai.analyze_local` (no approval), `ai.cloud_transfer` (approval: redacted payload digest + provider/model + budget), `ai.binary_transfer` (approval; disabled by default), `intel.lookup` (approval: indicator set digest + providers), `intel.binary_upload` (**disabled**, no binder), `static.tool_run` (no approval; fixed local tools), `rules.accept`, `rules.rollback` (approval: proposal revision + preview id + rule revision), `deep.decompile` (no approval, local), `deep.code_transfer` (approval, exact selected functions digest), `deep.reference_fetch` (approval; official sources only), `sandbox.start`, `sandbox.cleanup` (approval; start disabled unless containment verified), `history.baseline_approve`, `history.storage_cleanup` (approval; added Wave 2), `history.export_raw` (approval), `lan.vendor_lookup` (approval: sorted OUI list digest; destination api.macvendors.com; budget = OUI count).
 
 ## 8. Wave 1 endpoint shapes (frozen for parallel work; owners may add fields, never rename/remove)
 

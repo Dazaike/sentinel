@@ -61,6 +61,9 @@ _ro("list_connections", "List network connections",
 _ro("list_capture_watch", "Camera, microphone and screen-capture consent",
     "Apps that have used or are using the camera, microphone or screen capture (Windows consent store), with start/stop "
     "times and whether the device is in use right now.")
+_ro("list_lan_devices", "Devices on the home network",
+    "Every device Sentinel has seen on this PC's LAN/Wi-Fi subnet: IP, MAC, hostname, user-given name, vendor, open ports, "
+    "and a heuristic camera/microphone flag. Run scan_lan first for fresh data.")
 _ro("list_unsigned_processes", "Unsigned running processes",
     "Running processes whose Authenticode signature is not Valid (unsigned, unknown or error). A quick first pass for "
     "unfamiliar software; unsigned does not mean malicious.")
@@ -224,6 +227,12 @@ _inv("propose_rule_change", "Propose a rule change",
      "Creates a rule-change proposal for a person to accept in Sentinel. Never changes active rules.")
 _inv("cancel_job", "Cancel a background job",
      "Requests cancellation of a running Sentinel job by id.")
+_inv("scan_lan", "Scan the home network",
+     "Ping-sweeps the PC's /24 subnet, reads the ARP table, resolves hostnames and probes about 20 well-known TCP ports per "
+     "device. Long running.", long=True, timeout=300)
+_inv("name_lan_device", "Name a home-network device",
+     "Sets the friendly name and/or notes of one device in Sentinel's inventory (Sentinel data only; nothing on the network "
+     "changes).")
 _inv("lookup_virustotal", "VirusTotal lookup",
      "Looks up indicators (sha256, ip, domain, url) on VirusTotal. Sends data off this PC, so it needs outbound access "
      "enabled and a person's approval for each call. Results are external claims.",

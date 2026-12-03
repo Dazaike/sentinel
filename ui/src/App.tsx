@@ -22,8 +22,9 @@ const AuditView = lazy(() => import("@/features/audit/AuditView").then((m) => ({
 const SandboxView = lazy(() => import("@/features/sandbox/SandboxView"))
 const BaselinesView = lazy(() => import("@/features/history/BaselinesView"))
 const HealthView = lazy(() => import("@/features/history/HealthView"))
+const LanView = lazy(() => import("@/features/lan/LanView"))
 const NewInvestigationDialog = lazy(() => import("@/features/investigations/NewInvestigation").then((m) => ({ default: m.NewInvestigationDialog })))
-const WIDE: Partial<Record<View, true>> = { investigations: true, settings: true, audit: true, sandbox: true, baselines: true, health: true }
+const WIDE: Partial<Record<View, true>> = { investigations: true, settings: true, audit: true, sandbox: true, baselines: true, health: true, lan: true }
 
 // Dev-only, opt-in (`?fixtures` on the Vite dev server): answers not-yet-merged feature endpoints with
 // synthetic data. `import.meta.env.DEV` is statically false in production builds, so this branch and the
@@ -235,6 +236,7 @@ export default function App() {
   else if (view === "sandbox") body = <SandboxView initialArtifactId={sandboxArtifact} />
   else if (view === "baselines") body = <BaselinesView />
   else if (view === "health") body = <HealthView />
+  else if (view === "lan") body = <LanView />
   else if (!live) body = <p className="px-6 py-5 text-muted-foreground">{connected ? "Collecting first snapshot…" : "Sentinel server is not reachable."}</p>
   else if (view === "overview")
     body = (

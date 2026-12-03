@@ -14,6 +14,7 @@ import { v1, type V1Client } from "./client"
 import { V1Error } from "./errors"
 import {
   acceptResult,
+  accepted,
   approvalEnvelope,
   approvalRequest,
   baseline,
@@ -230,6 +231,17 @@ export async function storageCleanup(args: { request: ApprovalRequest; approval:
   const a = requireUsable(args.approval, "history.storage_cleanup")
   const before = args.request.params.before
   return (client ?? v1()).post("/storage/cleanup", typeof before === "string" ? { approval_id: a.id, before } : { approval_id: a.id }, cleanupResult)
+}
+
+// ---------------------------------------------------------------- home network (lan.vendor_lookup)
+
+export const requestLanVendorApproval = (client?: V1Client) => askApprovalRequest(() => (client ?? v1()).post("/lan/vendors/lookup", {}, accepted))
+
+/** Repeats the approved OUI list (bound into the approval) plus `approval_id`; only 3-byte prefixes leave the PC. */
+export async function lanVendorLookup(args: { request: ApprovalRequest; approval: Approval | null; confirmation: UserConfirmation | null | undefined }, client?: V1Client) {
+  if (args.confirmation?.confirmed !== true) throw new ApprovalBoundaryError("Contacting api.macvendors.com needs your explicit confirmation.")
+  const a = requireUsable(args.approval, "lan.vendor_lookup")
+  return (client ?? v1()).post("/lan/vendors/lookup", { approval_id: a.id, ouis: args.request.params.ouis }, accepted)
 }
 
 // ---------------------------------------------------------------- sandbox

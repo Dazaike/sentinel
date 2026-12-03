@@ -67,6 +67,7 @@ DEFAULT_ACTIONS = {
     "history.baseline_approve": ("history", True, True, False, ""),
     "history.export_raw": ("history", True, True, False, ""),
     "history.storage_cleanup": ("history", True, True, False, ""),
+    "lan.vendor_lookup": ("lan", True, True, False, ""),
 }
 
 

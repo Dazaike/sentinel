@@ -7,7 +7,7 @@ that changes the machine needs a person's approval for that exact call.
 
 - Protocol: MCP `2025-11-25` over **stdio** (default) or **Streamable HTTP** on `127.0.0.1`.
 - Off by default. The master switch is `mcp.enabled`; the default profile is `read_only`.
-- 74 tools (53 read only, 18 investigation, 3 remediation), 13 resources (8 fixed + 5 templates), 6 prompts.
+- 77 tools (54 read only, 20 investigation, 3 remediation), 13 resources (8 fixed + 5 templates), 6 prompts.
 - The MCP SDK is optional (`pip install -r requirements-mcp.txt`, i.e. `mcp>=1.28,<2`). Without it Sentinel works as before
   and Settings shows the install command.
 
@@ -235,6 +235,7 @@ Behavior assessments always carry an explicit *not a verdict* note.
 | `get_process_tree` | pid, depth=3 | Process tree for a pid |  |
 | `list_connections` | pid?, remote_contains?, public_only=False, state?, min_level?, limit=50 | List network connections |  |
 | `list_capture_watch` | none | Camera, microphone and screen-capture consent |  |
+| `list_lan_devices` | online?, limit=50, offset=0 | Devices on the home network |  |
 | `list_unsigned_processes` | limit=50 | Unsigned running processes |  |
 | `get_file_info` | path | File size, time and SHA-256 |  |
 | `get_file_signature` | path?, artifact_id? | File signature state |  |
@@ -304,6 +305,8 @@ Behavior assessments always carry an explicit *not a verdict* note.
 | `record_false_positive_review` | decision, investigation_id?, subject?, rule_id?, note='', evidence_refs? | Record a false-positive review |  |
 | `propose_rule_change` | proposal, investigation_id?, source? | Propose a rule change |  |
 | `cancel_job` | job_id | Cancel a background job |  |
+| `scan_lan` | none | Scan the home network | long running (limit 300s) |
+| `name_lan_device` | device_id, name?, notes? | Name a home-network device |  |
 | `lookup_virustotal` | indicators, investigation_id?, pending_id? | VirusTotal lookup | long running (limit 300s); a person approves each call; sends data off the PC |
 
 ### Tier 3: remediation

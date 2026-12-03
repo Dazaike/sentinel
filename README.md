@@ -11,7 +11,7 @@ Sentinel does not ship its own signature engine and it does not replace Microsof
 people who want to look at a suspicious machine themselves: live processes and connections, nine scan modules, static and
 deep analysis of a file, threat intelligence, an optional AI second opinion, and a locked-down sandbox.
 
-Version 1.0.0. Windows, Python 3.10+ standard library, PowerShell. It listens on `127.0.0.1:8765` and nowhere else.
+Version 1.0.1. Windows, Python 3.10+ standard library, PowerShell. It listens on `127.0.0.1:8765` and nowhere else.
 
 ## What you drive
 
@@ -40,6 +40,19 @@ The one exception is the optional autonomous agent. It is off by default and it 
 | Microsoft Safety Scanner, quick and full | Microsoft's standalone scanner. Detect-only, nothing is deleted. Full scans every file on every drive and takes one to several hours. | Administrator. Sentinel downloads `msert.exe` (about 200 MB) on first run and checks its Microsoft signature. |
 
 Run Sentinel as administrator for full visibility. The header shows whether you are elevated.
+
+## Home network
+
+Scans → Home network lists every device on the PC's Wi-Fi or LAN. You start each scan with Scan now. It pings the /24 that
+holds the PC's address, reads the ARP table, resolves hostnames and tries about 20 well-known TCP ports on each device. It
+refuses to scan anything that is not a private address range. Each device shows its IP, MAC, hostname, open ports and a
+camera/microphone flag. The flag is a guess from the vendor and open ports (an RTSP port means camera; a Google Cast port
+means microphone), not proof. You can give each device a name that is kept between scans, and devices first seen in the
+latest scan are tagged new.
+
+Look up vendors is optional. It needs internet access turned on and your approval for each batch, and it sends only the
+first three bytes of each MAC address to `api.macvendors.com`. Private (randomized) MAC addresses are never sent.
+See [docs/api/lan.md](docs/api/lan.md).
 
 ## Install
 
@@ -143,7 +156,7 @@ python -m unittest discover -s tests -t .
 cd ui && bun test
 ```
 
-Keep the `-t .` on the Python command. The Python suite has 1108 tests and takes about five minutes. The MCP tests skip
+Keep the `-t .` on the Python command. The Python suite has 1118 tests and takes about five minutes. The MCP tests skip
 themselves when the `mcp` package is not installed.
 
 ## Layout
@@ -151,7 +164,7 @@ themselves when the `mcp` package is not installed.
 | Path | What is in it |
 |---|---|
 | `server.py`, `modules/` | The original single-process server, the live monitor, the PowerShell scan modules and their rules |
-| `sentinel/` | The v1 API: foundation, ai, intel, staticanalysis, rules, deep, sandbox, history, triage, agent, mcpgate |
+| `sentinel/` | The v1 API: foundation, ai, intel, staticanalysis, rules, deep, sandbox, history, triage, agent, lan, mcpgate |
 | `sentinel_mcp/`, `mcp_server.py` | The MCP server, kept outside `sentinel/` on purpose |
 | `ui/` | The React investigation UI |
 | `tests/` | Python tests, including the QA suites in `tests/qa` |
@@ -162,8 +175,8 @@ themselves when the `mcp` package is not installed.
 
 [MCP](docs/mcp.md) · [Foundation](docs/api/foundation.md) · [AI](docs/api/ai.md) · [Intel](docs/api/intel.md) ·
 [Static](docs/api/static.md) · [Deep](docs/api/deep.md) · [Rules](docs/api/rules.md) · [Sandbox](docs/api/sandbox.md) ·
-[History](docs/api/history.md) · [Triage](docs/api/triage.md) · [Agent](docs/api/agent.md) · [Frontend](docs/api/frontend.md) ·
-[Changelog](CHANGELOG.md)
+[History](docs/api/history.md) · [Triage](docs/api/triage.md) · [Agent](docs/api/agent.md) · [Home network](docs/api/lan.md) ·
+[Frontend](docs/api/frontend.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

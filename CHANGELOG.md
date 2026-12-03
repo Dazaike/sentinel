@@ -2,9 +2,27 @@
 
 All notable changes to Sentinel. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [v1.0.1] - 2026-12-03
+
+Entries marked *(release commit)* were uncommitted until the `release: v1.0.1` commit.
+
+### Added
+
+- **Home network inventory (`sentinel.lan`, migration 1100)** *(release commit)*: Scans → Home network lists the devices
+  on the PC's LAN/Wi-Fi /24. It uses a ping sweep, the ARP table (`modules/lan.ps1`), reverse DNS and a TCP probe of 20
+  well-known ports, and refuses non-private ranges. Each device gets a heuristic camera/microphone flag based on vendor
+  and open ports. User-given names and notes are kept between scans, and devices first seen in the latest scan are
+  tagged new. Routes live under `/api/v1/lan/*`.
+- **MAC vendor lookup** *(release commit)*: new approval action `lan.vendor_lookup`. It needs `network.outbound_enabled`
+  and a single-use approval per batch, and it sends only 3-byte OUIs of non-randomized MACs to `api.macvendors.com`.
+  Results are cached.
+- **MCP tools** *(release commit)*: `list_lan_devices` (read only), plus `scan_lan` and `name_lan_device`
+  (investigation). The server now has 77 tools. Vendor lookup is available in the UI only.
+- README and MIT license (`bdf73bd`).
+
 ## [v1.0.0] - 2026-11-26
 
-First tagged release. It covers everything since the pre-upgrade baseline `884bc95` (the existing Sentinel snapshot) plus the
+First tagged release. It covers everything since the pre-upgrade baseline `63a6d57` (the existing Sentinel snapshot) plus the
 work that was in the working tree when the release was cut. Entries with a commit id come from history. Entries marked
 *(release commit)* were uncommitted until the `release: v1.0.0` commit; they have no earlier commit to cite and are described
 from their package docs (`docs/api/*.md`, `docs/mcp.md`, `docs/MCP_IMPLEMENTATION_REPORT.md`).
@@ -12,28 +30,28 @@ from their package docs (`docs/api/*.md`, `docs/mcp.md`, `docs/MCP_IMPLEMENTATIO
 ### Added
 
 - **Foundation (v1 backend):** storage, HTTP layer, jobs, approvals, audit, artifacts, evidence and outbound policy
-  (`b661ad0`, `b079f33`); `server.py` v1 hook (`993f77a`); legacy-compat suite that pins rules, exclusions and the legacy
-  HTTP surface (`fa5bfc5`); integration ledger and frozen contracts (`35cb87b`, `53b9587`, `35ac244`).
+  (`82ca0f9`, `2a1732f`); `server.py` v1 hook (`58c5d35`); legacy-compat suite that pins rules, exclusions and the legacy
+  HTTP surface (`804e7ad`); integration ledger and frozen contracts (`da55d7a`, `943e0b5`, `143c59e`).
 - **Threat intelligence (`sentinel.intel`):** provider adapters, approved research jobs, citable sources, cache and
-  `intel.reputation` evidence (`f332e68`); outbound cross-host redirect hardening (`2364054`).
+  `intel.reputation` evidence (`b5c1399`); outbound cross-host redirect hardening (`9fad763`).
 - **AI explain (`sentinel.ai`):** provider-independent Explain, evidence-scoped chat, estimates, cache and usage
-  (`f9754a6`); light worker pool of 4 (`e99529b`).
+  (`34a0bec`); light worker pool of 4 (`959d29a`).
 - **Rule proposals (`sentinel.rules`):** catalog adapter, hash-scoped proposals, previews, approval-bound exceptions,
-  rollback and journal, with `server.py` hooks (`8cbc64c`, `a50d19a`).
+  rollback and journal, with `server.py` hooks (`ff0d850`, `8b0746a`).
 - **Static analysis (`sentinel.staticanalysis`):** non-executing PE analysis in an isolated worker, Authenticode, optional
-  external tools, API and tests (`53ad17f`, `1a4289a`); `history.storage_cleanup` action (`1a4289a`).
+  external tools, API and tests (`e7aaf54`, `9a83e96`); `history.storage_cleanup` action (`9a83e96`).
 - **Deep analysis (`sentinel.deep`):** Ghidra headless adapter, function storage and search, references, artifact-vs-reference
-  comparison (`4055ab0`, `34095fe`, `ca9d317`).
-- **History (`sentinel.history`):** recorder hooks, timeline, baselines, graph, watchlists, replay and export (`f886c45`,
-  `c22a2bb`).
+  comparison (`a7a8f38`, `c031d0a`, `81abc30`).
+- **History (`sentinel.history`):** recorder hooks, timeline, baselines, graph, watchlists, replay and export (`621bd47`,
+  `03563d7`).
 - **Sandbox (`sentinel.sandbox`):** detection-only backends, fail-closed preflight, session state machine, approvals,
-  telemetry and reports (`9da6297`, `72f26f3`).
+  telemetry and reports (`9428c77`, `a20fb02`).
 - **React/shadcn investigation UI (`ui/`):** v1 client, investigations, AI, intel, static and rules screens, settings and
-  audit (`80a2a7b`); reconciliation with the merged backends (`afda06d`, `5caf120`); deep analysis, sandbox lab and history
-  screens with lazy-loaded views (`7c2619d`); provider source links limited to intel provider hosts (`fdc7549`).
-- **End-to-end integration test** through `server.py`: explain, static, intel, cancel, sandbox, restart, no egress (`5dd3015`).
-- **QA audit:** adversarial test suites, UI audit tests and the QA security report, over four phases (`624560e`, `047061f`,
-  `c0c633c`, `2f0cbd2`, `e666c3a`); implementation report (`f56af6d`, `5886580`, `8a20a4e`, `d9a5268`).
+  audit (`48789bf`); reconciliation with the merged backends (`c30929b`, `645b0ac`); deep analysis, sandbox lab and history
+  screens with lazy-loaded views (`73e1188`); provider source links limited to intel provider hosts (`05b4066`).
+- **End-to-end integration test** through `server.py`: explain, static, intel, cancel, sandbox, restart, no egress (`53fec6b`).
+- **QA audit:** adversarial test suites, UI audit tests and the QA security report, over four phases (`dda2c54`, `db3cd59`,
+  `355a96a`, `b1856af`, `4a8578b`); implementation report (`641447e`, `308d5dc`, `618f6ad`, `b80301b`).
 - **MCP server** *(release commit)*: Sentinel exposed to MCP clients over stdio and Streamable HTTP. 74 tools (53 read only,
   18 investigation, 3 remediation), 8 resources, 5 resource templates, 6 prompts, three permission profiles. Backed by an
   in-process gate (`sentinel.mcpgate`, migrations 1000-1099, `/api/v1/mcp/*`) that authorizes, audits and approval-gates
@@ -59,32 +77,32 @@ from their package docs (`docs/api/*.md`, `docs/mcp.md`, `docs/MCP_IMPLEMENTATIO
 
 ### Changed
 
-- **Sandbox** *(release commit)*: execution is live for Sandboxie-Plus; the committed `9da6297` backend was detection-only
+- **Sandbox** *(release commit)*: execution is live for Sandboxie-Plus; the committed `9428c77` backend was detection-only
   with execution disabled.
 - **UI shell** *(release commit)*: header states Status, Live monitor, Antivirus and Access in words; Overview opens with a
   status sentence, one scan button and "Investigate" tiles; Scans rows open the same detail view as Overview items.
 - **AI cloud approvals** *(release commit)*: bind the operation (`explain` or `chat`) and the reasoning level; an approval
   for one operation is refused by the other.
 - **Static analysis tool children** now receive `USERNAME`, which FLOSS and vivisect need for `getpass.getuser`
-  (`d254603`).
+  (`478dd00`).
 
 ### Fixed
 
 QA findings from the four-phase audit, by area (ids refer to `SENTINEL_QA_SECURITY_REPORT.md`):
 
-- **Foundation:** QA-02, 03, 04, 10-13, 16, 17, 19-23, 28 (`7b079ec`); QA-40 to QA-43, redaction balance and backup pruning
-  (`990dd55`); QA-53, linear-time redaction (`f2b0bbb`); QA-14, `v1_unavailable` carries `X-Request-Id` and small unread
-  bodies are drained (`63304bc`); QA-38, CSP, `X-Frame-Options: DENY`, `nosniff` and `no-referrer` on the dashboard page
-  (`0744896`); unread request bodies drained before early v1 error replies, fixing a Windows connection-reset flake
-  (`f7f2b36`).
-- **AI:** QA-15, 21, 24, 29 (`302856b`); QA-44 to QA-46, `\Z`-anchored model ids, cancel honoured in model discovery,
-  U+2028/U+2029 dropped (`2c97e65`).
-- **Intel:** QA-04, 05, 27 (`9556904`); `api_key` pattern rejects a trailing newline (`688b08c`); QA-47 to QA-49 (`9dcfac0`).
-- **Static and deep analysis:** QA-01, 31, 32, 33, 35 and QA-34 (`c5c58f3`).
-- **Rules:** QA-06, 08, 09, 25, 26 (`14cc9c5`); QA-51 and QA-52, hash cache identity (`53e195c`).
-- **History:** QA-10, 18, 28, 30 (`cdce035`); QA-50, watchlist wildcards over multi-label public suffixes rejected (`89e44a6`).
-- **Frontend:** QA-37 (`8dda0b2`); QA-39, bidi controls shown in the prefilled Static tab path input (`d3bea4c`).
-- Two QA CSP tests isolated from a built `ui/dist` (`d6def7b`).
+- **Foundation:** QA-02, 03, 04, 10-13, 16, 17, 19-23, 28 (`bd7040f`); QA-40 to QA-43, redaction balance and backup pruning
+  (`b821192`); QA-53, linear-time redaction (`68af354`); QA-14, `v1_unavailable` carries `X-Request-Id` and small unread
+  bodies are drained (`078e463`); QA-38, CSP, `X-Frame-Options: DENY`, `nosniff` and `no-referrer` on the dashboard page
+  (`8a3c940`); unread request bodies drained before early v1 error replies, fixing a Windows connection-reset flake
+  (`7b8fc5f`).
+- **AI:** QA-15, 21, 24, 29 (`4c4d7ae`); QA-44 to QA-46, `\Z`-anchored model ids, cancel honoured in model discovery,
+  U+2028/U+2029 dropped (`7fc6b2a`).
+- **Intel:** QA-04, 05, 27 (`9d60f51`); `api_key` pattern rejects a trailing newline (`5fa88f4`); QA-47 to QA-49 (`b7c4343`).
+- **Static and deep analysis:** QA-01, 31, 32, 33, 35 and QA-34 (`c922391`).
+- **Rules:** QA-06, 08, 09, 25, 26 (`69639b3`); QA-51 and QA-52, hash cache identity (`ca4f0d5`).
+- **History:** QA-10, 18, 28, 30 (`b38062a`); QA-50, watchlist wildcards over multi-label public suffixes rejected (`991bf2f`).
+- **Frontend:** QA-37 (`c761d40`); QA-39, bidi controls shown in the prefilled Static tab path input (`bc09698`).
+- Two QA CSP tests isolated from a built `ui/dist` (`69dfed0`).
 
 ### Removed
 

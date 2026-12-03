@@ -40,11 +40,11 @@ PACKAGE_RANGES = {
     "sentinel.foundation": (1, 99), "sentinel.ai": (100, 199), "sentinel.intel": (200, 299),
     "sentinel.staticanalysis": (300, 399), "sentinel.rules": (400, 499), "sentinel.deep": (500, 599),
     "sentinel.sandbox": (600, 699), "sentinel.history": (700, 799), "sentinel.triage": (800, 899),
-    "sentinel.mcpgate": (1000, 1099),
+    "sentinel.mcpgate": (1000, 1099), "sentinel.lan": (1100, 1199),
 }
 # Feature packages composed in production, in merge order. The lead appends entries as packages are integrated.
 DEFAULT_PACKAGES = ("sentinel.staticanalysis", "sentinel.deep", "sentinel.intel", "sentinel.ai", "sentinel.rules", "sentinel.sandbox",
-                    "sentinel.history", "sentinel.triage", "sentinel.agent", "sentinel.mcpgate")
+                    "sentinel.history", "sentinel.triage", "sentinel.agent", "sentinel.lan", "sentinel.mcpgate")
 
 
 def default_config(*, port, token, results_dir=None, **overrides):

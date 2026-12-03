@@ -15,6 +15,7 @@ import {
   UserShield01Icon,
   ViewOffSlashIcon,
   WorkHistoryIcon,
+  Wifi01Icon,
 } from "@hugeicons/core-free-icons"
 import type { IconSvgElement } from "@hugeicons/react"
 import { Button } from "@/components/ui/button"
@@ -192,6 +193,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: "Scans",
     items: [
       { v: "scans", label: "Scans", icon: Radar01Icon, about: "Deeper checks of startup entries, tasks, network settings and unsigned programs." },
+      { v: "lan", label: "Home network", icon: Wifi01Icon, about: "Every device on your Wi-Fi or LAN, and which could have a camera or microphone." },
       { v: "exclusions", label: "Exclusions", icon: ViewOffSlashIcon, about: "Things you marked as known-safe so they stop being flagged." },
     ],
   },

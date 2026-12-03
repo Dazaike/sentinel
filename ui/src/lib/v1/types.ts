@@ -611,6 +611,49 @@ export const agentRun = obj({
 export type AgentRun = Infer<typeof agentRun>
 export const agentRunAccepted = obj({ job, run_id: str })
 
+// ---------------------------------------------------------------- home network inventory (sentinel/lan)
+export const LAN_CAPTURE = ["camera", "camera_or_microphone", "microphone", "none", "unknown"] as const
+export const LAN_SEVERITY = ["info", "low", "med", "high"] as const
+export const lanClassification = obj({ capture: oneOf(LAN_CAPTURE), severity: oneOf(LAN_SEVERITY), reasons: arr(str) })
+export const lanDevice = obj({
+  id: str,
+  mac: str,
+  oui: str,
+  name: nullable(str),
+  notes: withDefault(str, ""),
+  hostname: nullable(str),
+  ip: str,
+  online: bool,
+  is_self: bool,
+  is_gateway: bool,
+  randomized: bool,
+  new: bool,
+  open_ports: arr(int),
+  vendor: nullable(str),
+  vendor_status: oneOf(["found", "not_found", "not_looked_up", "randomized"] as const),
+  classification: lanClassification,
+  first_seen: str,
+  last_seen: str,
+})
+export type LanDevice = Infer<typeof lanDevice>
+export const LAN_SCAN_STATES = ["queued", "running", "completed", "failed", "cancelled", "interrupted"] as const
+export const lanScan = obj({
+  id: str,
+  status: oneOf(LAN_SCAN_STATES),
+  job_id: nullable(str),
+  subnet: nullable(str),
+  interface: withDefault(record(unknownValue), {}),
+  device_count: int,
+  new_count: int,
+  error: nullable(str),
+  created_at: str,
+  finished_at: nullable(str),
+})
+export type LanScan = Infer<typeof lanScan>
+export const lanScanAccepted = obj({ job, scan_id: str })
+export const lanVendorsPending = obj({ ouis: arr(str), outbound_enabled: bool })
+export type LanVendorsPending = Infer<typeof lanVendorsPending>
+
 export const intelSource = obj({
   id: str,
   provider: str,

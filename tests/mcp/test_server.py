@@ -301,6 +301,13 @@ class EnvelopeTest(McpCase):
             env = await self.ok(s, "list_capture_watch")
             self.assertTrue(json.dumps(env["data"]).count("microphone"))
 
+    async def test_lan_devices_empty_inventory(self):
+        self.configure("investigation")
+        async with self.session() as s:
+            env = await self.ok(s, "list_lan_devices")
+            self.assertEqual(env["data"]["items"], [])
+            self.assertEqual(env["findings"], [])
+
     async def test_behavior_assessment_and_basis(self):
         self.configure()
         async with self.session() as s:

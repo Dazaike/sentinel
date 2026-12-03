@@ -27,7 +27,7 @@ from sentinel.mcpgate.catalog import CATALOG, RESOURCES_READ
 
 from . import SERVER_NAME, VERSION, envelope, prompts, resources, runtime
 from .client import SentinelClient, SentinelError
-from . import tools_analysis, tools_investigation, tools_live, tools_modules, tools_remediation  # noqa: F401 - register tools
+from . import tools_analysis, tools_investigation, tools_live, tools_modules, tools_network, tools_remediation  # noqa: F401 - register tools
 
 INSTRUCTIONS = (
     "Sentinel is a local Windows malware-investigation platform. These tools read and investigate the PC it runs on. "
